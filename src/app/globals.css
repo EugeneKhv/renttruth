@@ -1,26 +1,38 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+@theme {
+  --color-paper: #fcfbf7;
+  --color-ink: #183329;
+  --color-pine: #174633;
+  --color-muted: #394f44;
+  --color-line: #dde2d8;
+  --color-mint: #e9f2e8;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  margin: 0;
+  background: var(--color-paper);
+  color: var(--color-ink);
+}
+
+.frame {
+  width: min(100% - 2rem, 76rem);
+  margin-inline: auto;
+}
+
+.display {
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 500;
+}
+
+:focus-visible {
+  outline: 2px solid #377755;
+  outline-offset: 3px;
+}
+
+@media (min-width: 640px) {
+  .frame {
+    width: min(100% - 4rem, 76rem);
+  }
 }
