@@ -42,3 +42,5 @@ next-env.d.ts
 
 # Windows PowerShell module discovery cache
 /Microsoft/Windows/PowerShell/ModuleAnalysisCache
+# Supabase CLI
+supabase/.temp/
