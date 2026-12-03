@@ -1,19 +1,57 @@
 "use client";
 
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
+import type { SearchResult } from "@/lib/nyc-search";
+
+const messages: Record<string, string> = {
+  invalid: "Enter a NYC street address with a building number.",
+  busy: "Search is busy. Please try again in a moment.",
+  empty: "No matching NYC address. Check the street number or add a borough or ZIP code.",
+  unverified: "The address matched, but city records did not identify a unique building. Try a more specific address.",
+  timeout: "City data took too long to respond. Please try again.",
+  unavailable: "City data is temporarily unavailable. Please try again later.",
+};
 
 export default function AddressSearch() {
+  const router = useRouter();
   const [status, setStatus] = useState("");
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<SearchResult | null>(null);
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (pending) return;
     const address = new FormData(event.currentTarget).get("address");
+    setResult(null);
+    setPending(true);
+    setStatus("Checking city records…");
 
-    setStatus(
-      typeof address === "string" && address.trim()
-        ? "Building lookup is not available yet."
-        : "Enter a New York City street address.",
-    );
+    try {
+      const response = await fetch("/api/building-search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ address }),
+        signal: AbortSignal.timeout(15000),
+      });
+      const data = await response.json() as SearchResult;
+      if (response.ok && data.kind === "matches") {
+        if (data.matches.length === 1 && !data.incomplete) {
+          router.push(`/buildings/${data.matches[0].bin}`);
+          setStatus("Opening building page…");
+          return;
+        }
+        setResult(data);
+        setStatus(data.incomplete ? "Some matching addresses could not be verified." : "Choose a building.");
+      } else {
+        setStatus(messages[data.kind] ?? messages.unavailable);
+      }
+    } catch (error) {
+      setStatus(error instanceof DOMException && error.name === "TimeoutError" ? messages.timeout : messages.unavailable);
+    } finally {
+      setPending(false);
+    }
   }
 
   return (
@@ -24,19 +62,32 @@ export default function AddressSearch() {
           id="building-address"
           name="address"
           type="search"
-          autoComplete="address-line1"
+          autoComplete="off"
           required
           maxLength={200}
+          readOnly={pending}
           placeholder="Enter a NYC street address"
           className="min-h-12 min-w-0 flex-1 rounded-lg px-3 text-base placeholder:text-muted sm:text-sm"
-          onChange={() => { if (status) setStatus(""); }}
+          onChange={() => { setStatus(""); setResult(null); }}
         />
-        <button type="submit" className="flex min-h-12 cursor-pointer items-center justify-center gap-2.5 rounded-[10px] bg-pine px-4 text-sm font-bold text-white hover:bg-[#245940]">
+        <button type="submit" disabled={pending} className="flex min-h-12 cursor-pointer items-center justify-center gap-2.5 rounded-[10px] bg-pine px-4 text-sm font-bold text-white hover:bg-[#245940] disabled:cursor-wait disabled:opacity-75">
           <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
           Find a building
         </button>
       </div>
       <p role="status" className="mt-2 min-h-5 text-sm text-pine">{status}</p>
+      {result && (
+        <ul aria-label="Matching buildings" className="mt-2 divide-y divide-line rounded-xl border border-line bg-white">
+          {result.matches.map((match) => (
+            <li key={match.bin}>
+              <Link prefetch={false} href={`/buildings/${match.bin}`} className="block px-4 py-3 text-sm hover:bg-mint first:rounded-xl">
+                <span className="block font-bold text-pine">{match.address}</span>
+                <span className="text-muted">BIN {match.bin} · {match.housing === "registered" ? "HPD registration on record" : "Residential use unknown"}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
     </form>
   );
 }
