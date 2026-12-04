@@ -44,3 +44,8 @@ next-env.d.ts
 /Microsoft/Windows/PowerShell/ModuleAnalysisCache
 # Supabase CLI
 supabase/.temp/
+
+# NYC building import downloads, staging files, logs and local credentials
+/.building-import/
+/secrets/
+/.pgpass
