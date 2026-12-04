@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { closeSync, createReadStream, openSync } from "node:fs";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { bblId, binId } from "../../src/lib/nyc-search.ts";
 import { addressFields, checkRowCount, csv, footprintFields, lotFields, padFiles, type manifest, type Row } from "./input.mts";
@@ -44,16 +44,32 @@ export class Staging {
   private readonly insertIssue: StatementSync;
 
   constructor(path: string) {
+    // Never reopen a previous run, even if the caller reuses its path.
+    const onDisk = path !== ":memory:";
+    if (onDisk) closeSync(openSync(path, "wx"));
     this.db = new DatabaseSync(path);
-    this.db.exec(`
-      CREATE TABLE building(row_number INTEGER, bin TEXT, doitt TEXT, base TEXT, map TEXT, edited TEXT, lon REAL, lat REAL);
-      CREATE TABLE points AS SELECT * FROM building WHERE 0;
-      CREATE TABLE lots(bbl TEXT, billing TEXT);
-      CREATE TABLE addresses(row_number INTEGER, bin TEXT, bbl TEXT, borough INTEGER, house TEXT, street TEXT,
-        zip TEXT, ordinary INTEGER, end_line INTEGER, pad_version TEXT, sha256 TEXT);
-      CREATE TABLE issues(source TEXT, reason TEXT, row_number INTEGER, bin TEXT, detail TEXT);
-    `);
-    this.insertIssue = this.db.prepare("INSERT INTO issues VALUES (?, ?, ?, ?, ?)");
+    try {
+      if (onDisk) {
+        const mode = this.db.prepare("PRAGMA journal_mode = WAL").get()?.journal_mode;
+        this.db.exec("PRAGMA synchronous = NORMAL");
+        const synchronous = this.db.prepare("PRAGMA synchronous").get()?.synchronous;
+        if (mode !== "wal" || synchronous !== 1) {
+          throw new Error(`Could not configure SQLite staging WAL/NORMAL: ${path}`);
+        }
+      }
+      this.db.exec(`
+        CREATE TABLE building(row_number INTEGER, bin TEXT, doitt TEXT, base TEXT, map TEXT, edited TEXT, lon REAL, lat REAL);
+        CREATE TABLE points AS SELECT * FROM building WHERE 0;
+        CREATE TABLE lots(bbl TEXT, billing TEXT);
+        CREATE TABLE addresses(row_number INTEGER, bin TEXT, bbl TEXT, borough INTEGER, house TEXT, street TEXT,
+          zip TEXT, ordinary INTEGER, end_line INTEGER, pad_version TEXT, sha256 TEXT);
+        CREATE TABLE issues(source TEXT, reason TEXT, row_number INTEGER, bin TEXT, detail TEXT);
+      `);
+      this.insertIssue = this.db.prepare("INSERT INTO issues VALUES (?, ?, ?, ?, ?)");
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
   }
 
   issue({ source, reason, row_number, bin, detail }: Issue) {

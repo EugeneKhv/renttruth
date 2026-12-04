@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -18,6 +19,23 @@ import { guardRunScope, snapshotFingerprint } from "../scripts/building-import/i
 
 const retrievedAt = "2026-12-03T12:00:00.000Z";
 const cli = fileURLToPath(new URL("../scripts/building-import/cli.mts", import.meta.url));
+
+test("disk staging verifies WAL/NORMAL and SQLite removes sidecars on close", async t => {
+  const folder = await mkdtemp(join(tmpdir(), "renttruth-stage-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const path = join(folder, "stage.sqlite");
+  const stage = new Staging(path);
+  try {
+    assert.equal(stage.db.prepare("PRAGMA journal_mode").get().journal_mode, "wal");
+    assert.equal(stage.db.prepare("PRAGMA synchronous").get().synchronous, 1);
+    stage.issue({ source: "test", reason: "sidecars" });
+    await access(path + "-wal");
+    await access(path + "-shm");
+  } finally {
+    stage.db.close();
+  }
+  assert.deepEqual(await readdir(folder), ["stage.sqlite"]);
+});
 
 function zip(files) {
   const local = [];
@@ -146,6 +164,45 @@ test("dry-run CLI selects 20 unique buildings per borough and records source con
   assert.equal(secondRows, await readFile(join(first.report, "..", "candidates.ndjson"), "utf8"));
   assert.equal(records.find(row => row.bin === "4000004").point, null);
   assert.equal(records.find(row => row.bin === "4000005").point, null);
+});
+
+test("an interrupted WAL staging is left untouched and a CLI retry creates a fresh run", { timeout: 15000 }, async t => {
+  const { folder, manifestPath } = await fixture(t);
+  const abandoned = join(folder, ".building-import", "run-abandoned");
+  await mkdir(abandoned, { recursive: true });
+  const path = join(abandoned, "stage.sqlite");
+  const stagingUrl = new URL("../scripts/building-import/staging.mts", import.meta.url).href;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { Staging } from ${JSON.stringify(stagingUrl)};
+    const stage = new Staging(process.argv[1]);
+    stage.issue({ source: "test", reason: "abandoned" });
+    stage.db.exec("BEGIN");
+    stage.issue({ source: "test", reason: "uncommitted" });
+    console.log("ready");
+    setInterval(() => {}, 1000);
+  `, path], { stdio: ["ignore", "pipe", "ignore"] });
+  const exited = once(child, "exit");
+  try {
+    await Promise.race([
+      once(child.stdout, "data"),
+      exited.then(() => { throw new Error("Staging test child exited before opening a transaction"); }),
+    ]);
+    await access(path + "-wal");
+    await access(path + "-shm");
+  } finally {
+    child.kill("SIGKILL");
+    await exited;
+  }
+  const before = await readFile(path + "-wal");
+  assert.throws(() => new Staging(path), { code: "EEXIST" });
+  const { stdout } = await promisify(execFile)(process.execPath, [cli, "--manifest", manifestPath], { cwd: folder });
+  const result = JSON.parse(stdout);
+  assert.notEqual(dirname(result.report), abandoned);
+  assert.equal(result.matched.buildings, 100);
+  assert.equal(result.applied, null);
+  assert.deepEqual(await readFile(path + "-wal"), before);
+  assert.deepEqual((await readdir(dirname(result.report))).sort(),
+    ["candidates.ndjson", "issues.ndjson", "stage.sqlite", "summary.json"]);
 });
 
 test("rejects invalid headers, invalid input encoding and mismatched checksums", async t => {
