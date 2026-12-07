@@ -1,19 +1,10 @@
-import { supabase } from '@/lib/supabase';
+import { getPostgresPool } from "@/lib/server/postgres";
+import { postgresHealthResponse } from "@/lib/server/postgres-health";
+
+export const runtime = "nodejs";
 
 export async function GET() {
-  const { count, error } = await supabase
-    .from('buildings')
-    .select('*', { count: 'exact', head: true });
-
-  if (error) {
-    return Response.json(
-      { connected: false },
-      { status: 500 }
-    );
-  }
-
-  return Response.json({
-    connected: true,
-    buildings: count,
+  return postgresHealthResponse(async () => {
+    await getPostgresPool().query("SELECT 1");
   });
 }
