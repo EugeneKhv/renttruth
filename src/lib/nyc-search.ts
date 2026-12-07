@@ -4,11 +4,10 @@ export type BuildingMatch = {
   housing: "registered" | "unknown";
 };
 
-export type SearchResult = {
-  kind: "matches" | "empty" | "unverified" | "unavailable";
-  matches: BuildingMatch[];
-  incomplete?: boolean;
-};
+export type SearchResult =
+  | { kind: "matches" | "ambiguous"; matches: BuildingMatch[]; incomplete?: boolean }
+  | { kind: "empty" | "invalid" | "unverified" | "unavailable"; matches: BuildingMatch[]; incomplete?: boolean }
+  | { kind: "busy" };
 
 export class CityDataError extends Error {
   readonly kind: "timeout" | "unavailable";

@@ -64,7 +64,8 @@ export type CatalogBuildingProfile = {
 
 export type CatalogBuildingProfileResult =
   | CatalogBuildingProfile
-  | { kind: "invalid" | "unavailable" }
+  | { kind: "invalid" }
+  | { kind: "unavailable" }
   | null;
 
 const PROFILE_BY_BIN_SQL = `

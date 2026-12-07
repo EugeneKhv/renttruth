@@ -5,20 +5,22 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import type { SearchResult } from "@/lib/nyc-search";
 
+type ListedResult = Extract<SearchResult, { kind: "matches" | "ambiguous" }>;
+
 const messages: Record<string, string> = {
   invalid: "Enter a NYC street address with a building number.",
   busy: "Search is busy. Please try again in a moment.",
-  empty: "No matching NYC address. Check the street number or add a borough or ZIP code.",
-  unverified: "The address matched, but city records did not identify a unique building. Try a more specific address.",
-  timeout: "City data took too long to respond. Please try again.",
-  unavailable: "City data is temporarily unavailable. Please try again later.",
+  empty: "No published building matches this address. Check the street number or add a borough or ZIP code.",
+  unverified: "No published building matches this address. Try a more specific address.",
+  timeout: "The building catalog took too long to respond. Please try again.",
+  unavailable: "The building catalog is temporarily unavailable. Please try again later.",
 };
 
 export default function AddressSearch() {
   const router = useRouter();
   const [status, setStatus] = useState("");
   const [pending, setPending] = useState(false);
-  const [result, setResult] = useState<SearchResult | null>(null);
+  const [result, setResult] = useState<ListedResult | null>(null);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -26,24 +28,29 @@ export default function AddressSearch() {
     const address = new FormData(event.currentTarget).get("address");
     setResult(null);
     setPending(true);
-    setStatus("Checking city records…");
+    setStatus("Searching published buildings…");
 
     try {
       const response = await fetch("/api/building-search", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ address }),
+        cache: "no-store",
         signal: AbortSignal.timeout(15000),
       });
       const data = await response.json() as SearchResult;
-      if (response.ok && data.kind === "matches") {
-        if (data.matches.length === 1 && !data.incomplete) {
+      if (response.ok && (data.kind === "matches" || data.kind === "ambiguous")) {
+        if (data.kind === "matches" && data.matches.length === 1 && !data.incomplete) {
           router.push(`/buildings/${data.matches[0].bin}`);
           setStatus("Opening building page…");
           return;
         }
         setResult(data);
-        setStatus(data.incomplete ? "Some matching addresses could not be verified." : "Choose a building.");
+        setStatus(data.incomplete
+          ? "Some matching buildings could not be listed. Choose from these results."
+          : data.kind === "ambiguous"
+            ? "Several published buildings match. Choose one."
+            : "Choose a building.");
       } else {
         setStatus(messages[data.kind] ?? messages.unavailable);
       }
