@@ -5,6 +5,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { executeCatalogBuildingSearch } from "../src/lib/server/catalog-search-core.ts";
+import { executeCatalogBuildingProfile } from "../src/lib/server/catalog-profile-core.ts";
 
 const migrations = [
   "20261203000100_create_building_catalog.sql",
@@ -59,6 +60,20 @@ async function seedCatalog(database) {
       ('00000000-0000-0000-0000-000000000003', 4, '37-12', '28th Avenue', '11104', true, 'synthetic', now()),
       ('00000000-0000-0000-0000-000000000004', 4, '37-12', '28th Avenue', '11103', true, 'synthetic', now()),
       ('00000000-0000-0000-0000-000000000005', 4, '37-12', '28th Avenue', '11103', true, 'synthetic', now());
+
+    UPDATE public.buildings SET latitude = 12.345, longitude = -54.321,
+      source_name = 'NYC BUILDING_P (u9wf-3gbt)', source_record_id = 'DOITT-001',
+      source_updated_at = now() - interval '2 days'
+    WHERE id = '00000000-0000-0000-0000-000000000001';
+
+    UPDATE public.building_identifiers SET
+      source_name = 'NYC BUILDING (5zhs-2jue)', source_record_id = 'DOITT-001',
+      source_updated_at = now() - interval '2 days'
+    WHERE building_id = '00000000-0000-0000-0000-000000000001';
+
+    UPDATE public.building_addresses
+    SET source_name = 'NYC PAD (bc8t-ecyu)'
+    WHERE building_id = '00000000-0000-0000-0000-000000000001';
   `);
 
   for (let index = 0; index < 22; index += 1) {
@@ -163,6 +178,80 @@ async function assertSearchScenarios(database) {
   return statements;
 }
 
+async function assertBuildingProfileScenarios(database) {
+  let statement;
+  const profile = await executeCatalogBuildingProfile(" 1000001 ", (sql, parameters) => {
+    statement = { sql, parameters };
+    return database.query(sql, parameters);
+  });
+  assert.equal(profile.kind, "building");
+  assert.equal(profile.id, "00000000-0000-0000-0000-000000000001");
+  assert.equal(profile.bin, "1000001");
+  assert.equal(profile.baseBbl, "1000000001");
+  assert.equal(profile.mapPlutoBbl, "1000000001");
+  assert.equal(profile.borough, "Queens");
+  assert.equal(profile.zip, "11103");
+  assert.deepEqual(profile.coordinates, { latitude: 12.345, longitude: -54.321 });
+  assert.deepEqual(profile.addresses, [
+    "37-14 28th Avenue, Queens, NY 11103",
+    "37-12 28th Avenue, Queens, NY 11103",
+  ]);
+  assert.deepEqual(profile.addressDetails.map(({ isPrimary }) => isPrimary), [true, false]);
+  assert.equal(profile.year, null);
+  assert.equal(profile.roofHeight, null);
+  assert.equal(profile.registered, null);
+  assert.deepEqual(profile.sources.map(({ label, url }) => [label, url]), [
+    ["NYC BUILDING", "https://data.cityofnewyork.us/d/5zhs-2jue"],
+    ["NYC BUILDING_P", "https://data.cityofnewyork.us/d/u9wf-3gbt"],
+    ["NYC PAD", "https://data.cityofnewyork.us/d/bc8t-ecyu"],
+  ]);
+  assert.equal(profile.provenance.length, 6);
+  assert.ok(profile.provenance.some(({ sourceUpdatedAt }) => sourceUpdatedAt === null));
+  assert.ok(profile.provenance.some(({ sourceUpdatedAt }) => typeof sourceUpdatedAt === "string"));
+  assert.ok(profile.provenance.every(({ retrievedAt }) => Number.isFinite(Date.parse(retrievedAt))));
+  assert.equal(statement.parameters[0], "1000001");
+  assert.equal(statement.sql.includes("1000001"), false);
+
+  const missingLocation = await executeCatalogBuildingProfile("2000001", (sql, parameters) =>
+    database.query(sql, parameters));
+  assert.equal(missingLocation.kind, "building");
+  assert.equal(missingLocation.coordinates, null);
+  assert.equal(missingLocation.borough, "Brooklyn");
+  assert.equal(missingLocation.zip, "11249");
+
+  const missingAddress = await executeCatalogBuildingProfile("3000002", (sql, parameters) =>
+    database.query(sql, parameters));
+  assert.equal(missingAddress.kind, "building");
+  assert.deepEqual(missingAddress.addresses, []);
+  assert.equal(missingAddress.borough, null);
+  assert.equal(missingAddress.zip, null);
+  assert.deepEqual(missingAddress.sources, []);
+
+  assert.equal(await executeCatalogBuildingProfile("4000001", (sql, parameters) => database.query(sql, parameters)), null);
+  assert.equal(await executeCatalogBuildingProfile("5000001", (sql, parameters) => database.query(sql, parameters)), null);
+  assert.equal(await executeCatalogBuildingProfile("1000009", (sql, parameters) => database.query(sql, parameters)), null);
+
+  let called = false;
+  assert.deepEqual(await executeCatalogBuildingProfile(
+    "1000001' OR 1=1",
+    async () => { called = true; return { rows: [] }; },
+  ), { kind: "invalid" });
+  assert.equal(called, false);
+
+  const originalError = console.error;
+  const logged = [];
+  console.error = (...args) => logged.push(args);
+  try {
+    assert.deepEqual(await executeCatalogBuildingProfile("1000001", async () => {
+      throw Object.assign(new Error("private db connection details"), { code: "ECONNREFUSED" });
+    }), { kind: "unavailable" });
+  } finally {
+    console.error = originalError;
+  }
+  assert.deepEqual(logged, [["Building catalog profile failed", { code: "ECONNREFUSED" }]]);
+  return statement;
+}
+
 async function seedPlanData(client) {
   await client.query(`
     CREATE TEMP TABLE catalog_search_plan_fixture AS
@@ -195,7 +284,7 @@ async function seedPlanData(client) {
   await client.query("ANALYZE public.buildings; ANALYZE public.building_identifiers; ANALYZE public.building_addresses");
 }
 
-test("catalog search validates exact identifiers, addresses, ambiguity and database errors", async (t) => {
+test("catalog search and profile validate identifiers, addresses, publication and database errors", async (t) => {
   const database = new PGlite();
   t.after(() => database.close());
   await applyMigrations(database);
@@ -207,6 +296,7 @@ test("catalog search validates exact identifiers, addresses, ambiguity and datab
   `);
 
   await assertSearchScenarios(database);
+  await assertBuildingProfileScenarios(database);
   await assert.rejects(database.query("SELECT * FROM catalog_import.import_runs"), { code: "42501" });
 });
 
@@ -230,14 +320,21 @@ test("catalog search reports an actual pg.Pool connection failure safely", async
       { kind: "bin", bin: "1000001" },
       (sql, parameters) => pool.query(sql, parameters),
     ), { kind: "unavailable", matches: [] });
+    assert.deepEqual(await executeCatalogBuildingProfile(
+      "1000001",
+      (sql, parameters) => pool.query(sql, parameters),
+    ), { kind: "unavailable" });
   } finally {
     console.error = originalError;
   }
-  assert.deepEqual(logged, [["Building catalog search failed", { code: "ECONNREFUSED" }]]);
+  assert.deepEqual(logged, [
+    ["Building catalog search failed", { code: "ECONNREFUSED" }],
+    ["Building catalog profile failed", { code: "ECONNREFUSED" }],
+  ]);
 });
 
 const integrationUrl = process.env.RENTTRUTH_TEST_DATABASE_URL;
-test("PostgreSQL 18.6 integration search uses only a local disposable database", {
+test("PostgreSQL 18.6 integration search and profile use only a local disposable database", {
   skip: integrationUrl ? false : "Set RENTTRUTH_TEST_DATABASE_URL to an empty local renttruth_test_* database",
 }, async (t) => {
   const connection = new URL(integrationUrl);
@@ -282,6 +379,7 @@ test("PostgreSQL 18.6 integration search uses only a local disposable database",
   await seedCatalog(client);
   await client.query("SET ROLE renttruth_catalog_reader");
   const statements = await assertSearchScenarios(client);
+  const profileStatement = await assertBuildingProfileScenarios(client);
   await assert.rejects(client.query("SELECT * FROM catalog_import.import_runs"), { code: "42501" });
 
   await client.query("RESET ROLE");
@@ -297,4 +395,11 @@ test("PostgreSQL 18.6 integration search uses only a local disposable database",
     const plan = await client.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, parameters);
     assert.ok(JSON.stringify(plan.rows[0]["QUERY PLAN"]).includes(indexName), `${kind} plan should use ${indexName}`);
   }
+  const profilePlan = await client.query(
+    `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${profileStatement.sql}`,
+    profileStatement.parameters,
+  );
+  const profilePlanText = JSON.stringify(profilePlan.rows[0]["QUERY PLAN"]);
+  assert.ok(profilePlanText.includes("building_identifiers_bin_unique"), "profile plan should use the verified BIN index");
+  assert.ok(profilePlanText.includes("building_addresses_per_building_unique"), "profile plan should use the per-building address index");
 });
