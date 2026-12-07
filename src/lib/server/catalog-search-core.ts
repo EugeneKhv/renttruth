@@ -102,8 +102,8 @@ const ADDRESS_SEARCH_SQL = `
       address.building_id, address.borough_code, address.house_number,
       address.street_name, address.postal_code
     FROM public.building_addresses AS address
-    WHERE ${normalized("address.house_number")} = $1
-      AND ${normalized("address.street_name")} = $2
+    WHERE address.normalized_house_number = $1
+      AND address.normalized_street_name = $2
       AND ($3::smallint IS NULL OR address.borough_code = $3)
       AND ($4::text IS NULL OR address.postal_code = $4)
       AND EXISTS (

@@ -14,6 +14,7 @@ const migrations = [
   "20261203000300_create_catalog_import_runs.sql",
   "20261207000100_create_catalog_reader_role.sql",
   "20261207000200_create_building_address_prefix_index.sql",
+  "20261207000300_create_building_address_exact_index.sql",
 ];
 
 async function applyMigrations(database) {
@@ -93,6 +94,12 @@ async function seedCatalog(database) {
         ($1, 'base_bbl', '1000000002', 'synthetic', now(), NULL)
     `, [buildingId, bin]);
   }
+
+  await execute(`
+    UPDATE public.building_addresses
+    SET house_number = ' 37-12  ', street_name = ' 28TH   Avenue '
+    WHERE building_id = '00000000-0000-0000-0000-000000000002';
+  `);
 }
 
 async function seedAutocompleteLimitFixtures(database) {
@@ -143,6 +150,10 @@ async function assertSearchScenarios(database) {
     kind: "matches",
     matches: [{ bin: "1000001", address: "37-12 28th Avenue, Queens, NY 11103", housing: "unknown" }],
   });
+  assert.deepEqual(
+    (await search({ kind: "address", address: "37-12 28th avenue", borough: "Brooklyn" })).matches.map(({ bin }) => bin),
+    ["2000001"],
+  );
 
   const ambiguousAddress = await search({ kind: "address", address: "37-12 28th Avenue" });
   assert.equal(ambiguousAddress.kind, "ambiguous");
@@ -249,7 +260,7 @@ async function assertAddressAutocompleteScenarios(database) {
   assert.deepEqual(await autocomplete({ query: "88-99 Nowhere Street" }), { kind: "empty", matches: [] });
   assert.deepEqual(await autocomplete({ query: "37-12 28th Avenue, Brooklyn" }), {
     kind: "matches",
-    matches: [{ bin: "2000001", address: "37-12 28th Avenue, Brooklyn, NY 11249" }],
+    matches: [{ bin: "2000001", address: "37-12 28TH   Avenue, Brooklyn, NY 11249" }],
   });
 
   const limitedMatches = await autocomplete({ query: "910" });
@@ -477,7 +488,7 @@ test("PostgreSQL 18.6 integration search and profile use only a local disposable
   const expectedIndexes = new Map([
     ["bin", "building_identifiers_bin_unique"],
     ["bbl", "building_identifiers_bbl_lookup"],
-    ["address", "building_addresses_lookup"],
+    ["address", "building_addresses_exact_lookup"],
   ]);
   for (const [kind, indexName] of expectedIndexes) {
     const { sql, parameters } = statements.get(kind);
