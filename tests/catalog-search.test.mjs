@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
+import { executeCatalogAddressAutocomplete } from "../src/lib/server/catalog-address-autocomplete-core.ts";
 import { executeCatalogBuildingSearch } from "../src/lib/server/catalog-search-core.ts";
 import { executeCatalogBuildingProfile } from "../src/lib/server/catalog-profile-core.ts";
 
@@ -12,6 +13,7 @@ const migrations = [
   "20261203000200_create_catalog_import_watermarks.sql",
   "20261203000300_create_catalog_import_runs.sql",
   "20261207000100_create_catalog_reader_role.sql",
+  "20261207000200_create_building_address_prefix_index.sql",
 ];
 
 async function applyMigrations(database) {
@@ -90,6 +92,26 @@ async function seedCatalog(database) {
         ($1, 'bin', $2, 'synthetic', now(), now()),
         ($1, 'base_bbl', '1000000002', 'synthetic', now(), NULL)
     `, [buildingId, bin]);
+  }
+}
+
+async function seedAutocompleteLimitFixtures(database) {
+  for (let index = 0; index < 10; index += 1) {
+    const buildingId = `00000000-0000-0002-0000-${String(index + 1).padStart(12, "0")}`;
+    await database.query(`
+      INSERT INTO public.buildings (id, source_name, retrieved_at, published_at)
+      VALUES ($1, 'synthetic-autocomplete', now(), now() - interval '1 day')
+    `, [buildingId]);
+    await database.query(`
+      INSERT INTO public.building_identifiers
+        (building_id, identifier_type, identifier_value, source_name, retrieved_at, verified_at)
+      VALUES ($1, 'bin', $2, 'synthetic-autocomplete', now(), now())
+    `, [buildingId, String(1011000 + index)]);
+    await database.query(`
+      INSERT INTO public.building_addresses
+        (building_id, borough_code, house_number, street_name, postal_code, is_primary, source_name, retrieved_at)
+      VALUES ($1, 1, $2, 'Limit Street', '10001', true, 'synthetic-autocomplete', now())
+    `, [buildingId, String(9100 + index)]);
   }
 }
 
@@ -176,6 +198,65 @@ async function assertSearchScenarios(database) {
   assert.deepEqual(logged, [["Building catalog search failed", { code: "ECONNREFUSED" }]]);
   assert.equal(JSON.stringify(logged).includes(secret), false);
   return statements;
+}
+
+async function assertAddressAutocompleteScenarios(database) {
+  const statements = [];
+  const autocomplete = (query) => executeCatalogAddressAutocomplete(query, (sql, parameters) => {
+    statements.push({ sql, parameters });
+    return database.query(sql, parameters);
+  });
+
+  const prefixMatches = await autocomplete({ query: "37-1" });
+  assert.equal(prefixMatches.kind, "matches");
+  assert.deepEqual(new Set(prefixMatches.matches.map(({ bin }) => bin)), new Set(["1000001", "2000001", "3000001"]));
+  assert.equal(prefixMatches.matches.length, 3);
+  assert.ok(prefixMatches.matches.some(({ bin, address }) =>
+    bin === "1000001" && address === "37-14 28th Avenue, Queens, NY 11103"));
+
+  const queensMatches = await autocomplete({ query: "37-12 28th avenue, Queens, NY 1110" });
+  assert.equal(queensMatches.kind, "matches");
+  assert.deepEqual(new Set(queensMatches.matches.map(({ bin }) => bin)), new Set(["1000001", "3000001"]));
+
+  const alternativeAddress = await autocomplete({ query: "37-12 28th avenue" });
+  assert.equal(alternativeAddress.kind, "matches");
+  assert.deepEqual(new Set(alternativeAddress.matches.map(({ bin }) => bin)), new Set(["1000001", "2000001", "3000001"]));
+
+  const capture = statements[0];
+  assert.match(capture.sql, /LIMIT 8/);
+  assert.equal(capture.parameters[0], "37-1");
+  assert.equal(capture.parameters[1], "37-2");
+  assert.equal(capture.sql.includes("37-1"), false);
+
+  const zipCapture = statements[1];
+  assert.deepEqual(zipCapture.parameters, ["37-12 28th avenue", "37-12 28th avenuf", 4, "1110"]);
+
+  let called = false;
+  for (const invalid of [
+    { query: "ab" },
+    { query: "Main Street" },
+    { query: "37-12 avenue", unexpected: true },
+    { query: "37-12 avenue%' OR 1=1" },
+    { query: "37-12 avenue".repeat(20) },
+  ]) {
+    assert.deepEqual(await executeCatalogAddressAutocomplete(invalid, async () => {
+      called = true;
+      return { rows: [] };
+    }), { kind: "invalid", matches: [] });
+  }
+  assert.equal(called, false);
+
+  assert.deepEqual(await autocomplete({ query: "88-99 Nowhere Street" }), { kind: "empty", matches: [] });
+  assert.deepEqual(await autocomplete({ query: "37-12 28th Avenue, Brooklyn" }), {
+    kind: "matches",
+    matches: [{ bin: "2000001", address: "37-12 28th Avenue, Brooklyn, NY 11249" }],
+  });
+
+  const limitedMatches = await autocomplete({ query: "910" });
+  assert.equal(limitedMatches.kind, "matches");
+  assert.equal(limitedMatches.matches.length, 8);
+
+  return statements[0];
 }
 
 async function assertBuildingProfileScenarios(database) {
@@ -296,6 +377,10 @@ test("catalog search and profile validate identifiers, addresses, publication an
   `);
 
   await assertSearchScenarios(database);
+  await database.exec("RESET ROLE");
+  await seedAutocompleteLimitFixtures(database);
+  await database.exec("SET ROLE renttruth_test_app");
+  await assertAddressAutocompleteScenarios(database);
   await assertBuildingProfileScenarios(database);
   await assert.rejects(database.query("SELECT * FROM catalog_import.import_runs"), { code: "42501" });
 });
@@ -379,6 +464,10 @@ test("PostgreSQL 18.6 integration search and profile use only a local disposable
   await seedCatalog(client);
   await client.query("SET ROLE renttruth_catalog_reader");
   const statements = await assertSearchScenarios(client);
+  await client.query("RESET ROLE");
+  await seedAutocompleteLimitFixtures(client);
+  await client.query("SET ROLE renttruth_catalog_reader");
+  const autocompleteStatement = await assertAddressAutocompleteScenarios(client);
   const profileStatement = await assertBuildingProfileScenarios(client);
   await assert.rejects(client.query("SELECT * FROM catalog_import.import_runs"), { code: "42501" });
 
@@ -395,6 +484,14 @@ test("PostgreSQL 18.6 integration search and profile use only a local disposable
     const plan = await client.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, parameters);
     assert.ok(JSON.stringify(plan.rows[0]["QUERY PLAN"]).includes(indexName), `${kind} plan should use ${indexName}`);
   }
+  const autocompletePlan = await client.query(
+    `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${autocompleteStatement.sql}`,
+    autocompleteStatement.parameters,
+  );
+  assert.ok(
+    JSON.stringify(autocompletePlan.rows[0]["QUERY PLAN"]).includes("building_addresses_normalized_prefix_lookup"),
+    "address autocomplete plan should use the normalized prefix index",
+  );
   const profilePlan = await client.query(
     `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${profileStatement.sql}`,
     profileStatement.parameters,
