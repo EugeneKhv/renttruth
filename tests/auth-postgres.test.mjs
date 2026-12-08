@@ -1,0 +1,1153 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHmac, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { readdir, readFile, realpath } from "node:fs/promises";
+import { createServer as httpServer, request as httpRequest } from "node:http";
+import { createServer as httpsServer } from "node:https";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { isAbsolute, relative, sep } from "node:path";
+import test from "node:test";
+import { promisify } from "node:util";
+import { base32 } from "@better-auth/utils/base32";
+import { createOTP } from "@better-auth/utils/otp";
+import { betterAuth } from "better-auth";
+import { getMigrations } from "better-auth/db/migration";
+import { Client, Pool } from "pg";
+import { chromium } from "playwright-core";
+
+// Next.js resolves this marker on the server. Allow only the auth modules
+// under test to resolve it when executing them directly in Node.js.
+const serverModules = new Set(["auth.ts", "auth-mail.ts", "auth-postgres.ts", "auth-http.ts", "auth-account.ts", "auth-access.ts", "auth-registration.ts"].map(
+  name => new URL(`../src/lib/server/${name}`, import.meta.url).href,
+));
+const hook = registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === "server-only" && serverModules.has(context.parentURL)) {
+      return { url: "data:text/javascript,export%20{}", shortCircuit: true };
+    }
+    return next(specifier, context);
+  },
+});
+
+const { authOptions, getAuth } = await import("../src/lib/server/auth.ts");
+const { sendAuthMail, takeTestAuthMail } = await import("../src/lib/server/auth-mail.ts");
+const { createAuthPostgresPool, getAuthPostgresPool, getAuthLockPool } = await import("../src/lib/server/auth-postgres.ts");
+const { handleAuthRequest } = await import("../src/lib/server/auth-http.ts");
+const { validatePostgresTransport } = await import("../src/lib/server/postgres-tls.ts");
+hook.deregister();
+
+const integrationUrl = process.env.RENTTRUTH_TEST_AUTH_DATABASE_URL;
+const migrationsDirectory = new URL("../supabase/migrations/", import.meta.url);
+const email = "resident@example.test";
+const browserPort = process.env.RENTTRUTH_TEST_AUTH_HTTPS_PORT;
+const origin = browserPort ? `https://127.0.0.1:${Number(browserPort)}` : "https://example.test";
+
+test("production PostgreSQL requires verified TLS off loopback", t => {
+  setEnvironment(t, { NODE_ENV: "production", RENTTRUTH_AUTH_DATABASE_URL: "", NODE_TLS_REJECT_UNAUTHORIZED: "1" });
+  for (const hostname of ["127.0.0.1", "[::1]", "localhost", "db.example.test?sslmode=verify-full"]) {
+    assert.doesNotThrow(() => validatePostgresTransport(new URL(`postgresql://app:placeholder@${hostname}`)));
+  }
+  for (const hostname of [
+    "db.example.test", "db.example.test?sslmode=disable", "db.example.test?sslmode=require",
+    "db.example.test?sslmode=verify-full&sslmode=disable", "127.0.0.1?host=db.example.test",
+  ]) {
+    const url = `postgresql://app:placeholder@${hostname.includes("?") ? hostname.replace("?", "/auth?") : hostname + "/auth"}`;
+    assert.throws(() => validatePostgresTransport(new URL(url)), /sslmode=verify-full/);
+    process.env.RENTTRUTH_AUTH_DATABASE_URL = url;
+    assert.throws(() => createAuthPostgresPool());
+  }
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+  assert.throws(() => validatePostgresTransport(new URL("postgresql://db.example.test/auth?sslmode=verify-full")));
+});
+
+function verificationToken(url) {
+  return new URLSearchParams(new URL(url).hash.slice(1)).get("token");
+}
+
+function publicRequest(operation, body, headers = {}) {
+  return handleAuthRequest(new Request(`${origin}/api/auth/${operation}`, {
+    method: "POST",
+    headers: { Origin: origin, "Content-Type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  }), operation);
+}
+
+function sessionCookie(response) {
+  return response.headers.getSetCookie().find(value => value.includes(".session_token="));
+}
+
+function challengeCookie(response) {
+  return { Cookie: response.headers.getSetCookie().find(value => value.includes(".two_factor=")).split(";")[0] };
+}
+
+function otpCode(key) {
+  return createOTP(base32.decode(key)).totp();
+}
+
+function registrationBody(email) {
+  return { email };
+}
+
+async function completeRegistration(token, password) {
+  const response = await publicRequest("verify-email", { token });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("set-cookie"), null);
+  const { setupToken } = await response.json();
+  assert.match(setupToken, /^[\w-]{43}$/);
+  const completed = await publicRequest("set-registration-password", { token: setupToken, password, passwordConfirmation: password });
+  assert.equal(completed.status, 200);
+  assert.equal(completed.headers.get("set-cookie"), null);
+}
+
+async function registerAccount(email, password) {
+  assert.equal((await publicRequest("register", { email })).status, 202);
+  const token = verificationToken(takeTestAuthMail("verification").url);
+  await completeRegistration(token, password);
+  return token;
+}
+
+function setEnvironment(t, values) {
+  const previous = Object.fromEntries(Object.keys(values).map(key => [key, process.env[key]]));
+  Object.assign(process.env, values);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+}
+
+test("auth mail is test-only and the production configuration requires HTTPS", t => {
+  setEnvironment(t, {
+    NODE_ENV: "production",
+    BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
+    BETTER_AUTH_URL: "http://127.0.0.1:3000",
+  });
+  assert.throws(getAuth, /canonical HTTPS origin/);
+  assert.throws(() => takeTestAuthMail("verification"), /transport is unavailable/);
+  return assert.rejects(sendAuthMail({
+    kind: "verification", email, url: "https://example.test",
+  }), /transport is unavailable/);
+});
+
+async function validateDisposableDatabase(admin) {
+  const { rows: [settings] } = await admin.query(`
+    SELECT current_setting('server_version') AS version,
+      current_setting('listen_addresses') AS address,
+      current_setting('password_encryption') AS encryption,
+      current_setting('data_directory') AS directory
+  `);
+  assert.equal(settings.version, "18.6");
+  assert.equal(settings.address, "127.0.0.1");
+  assert.equal(settings.encryption, "scram-sha-256");
+  const cluster = await realpath(settings.directory);
+  const fromTemp = relative(await realpath(tmpdir()), cluster);
+  assert.ok(!isAbsolute(fromTemp));
+  assert.match(fromTemp.split(sep)[0], /^renttruth-auth-integration-/);
+
+  const { rows: rules } = await admin.query(`
+    SELECT address, auth_method, error FROM pg_hba_file_rules WHERE type LIKE 'host%'
+  `);
+  assert.ok(rules.length && rules.every(row =>
+    ["127.0.0.1", "::1"].includes(row.address) && row.auth_method === "scram-sha-256" && !row.error));
+  assert.deepEqual((await admin.query(`
+    SELECT datname FROM pg_database WHERE NOT datistemplate AND datname NOT IN ('postgres', current_database())
+  `)).rows, []);
+  assert.deepEqual((await admin.query(`
+    SELECT nspname FROM pg_namespace WHERE nspname NOT LIKE 'pg_%' AND nspname NOT IN ('public', 'information_schema')
+  `)).rows, []);
+  assert.deepEqual((await admin.query(`
+    SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace
+  `)).rows, []);
+}
+
+test("PostgreSQL 18.6 auth migration, role isolation and Better Auth integration", {
+  skip: integrationUrl ? false : "Set RENTTRUTH_TEST_AUTH_DATABASE_URL to a disposable loopback cluster",
+}, async t => {
+  const url = new URL(integrationUrl);
+  assert.equal(url.hostname, "127.0.0.1");
+  assert.equal(url.search, "");
+  assert.match(url.pathname, /^\/renttruth_test_auth_[a-f0-9]{8,32}$/);
+  const admin = new Pool({ connectionString: url.href, max: 1 });
+  t.after(() => admin.end());
+  await validateDisposableDatabase(admin);
+
+  await admin.query("CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;");
+  const migrations = (await readdir(migrationsDirectory)).filter(name => name.endsWith(".sql")).sort();
+  for (const migration of migrations) {
+    await admin.query(await readFile(new URL(migration, migrationsDirectory), "utf8"));
+  }
+
+  const password = randomBytes(24).toString("hex");
+  await admin.query(`
+    CREATE ROLE auth_test_login LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${password}';
+    GRANT renttruth_auth_runtime TO auth_test_login;
+    CREATE ROLE catalog_test_login LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${password}';
+    GRANT renttruth_catalog_reader TO catalog_test_login;
+  `);
+  const loginUrl = role => {
+    const login = new URL(url);
+    login.username = role;
+    login.password = password;
+    return login.href;
+  };
+  setEnvironment(t, {
+    RENTTRUTH_AUTH_DATABASE_URL: loginUrl("auth_test_login"),
+    BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
+    BETTER_AUTH_URL: origin,
+    NODE_ENV: "test",
+  });
+  const runtime = createAuthPostgresPool();
+  t.after(() => runtime.end());
+  async function pinQuota(key, count) {
+    // Remove dependence on where the machine clock falls in the five-minute window.
+    const result = await runtime.query(`
+      UPDATE "rateLimit" SET count = $2, "lastRequest" =
+       (floor(extract(epoch FROM clock_timestamp()) / 300)::bigint + 1) * 300000
+      WHERE key = $1`, [key, count]);
+    assert.equal(result.rowCount, 1);
+  }
+  function quotaHash(value) {
+    return createHmac("sha256", process.env.BETTER_AUTH_SECRET).update(value).digest("hex");
+  }
+  const catalog = new Client({ connectionString: loginUrl("catalog_test_login") });
+  await catalog.connect();
+  t.after(() => catalog.end());
+
+  const { rows: [role] } = await runtime.query(`
+    SELECT current_schema() AS schema, rolbypassrls, rolsuper, rolcreaterole, rolcreatedb, rolreplication,
+      has_schema_privilege(current_user, 'rt_auth', 'CREATE') AS "canCreate",
+      (SELECT count(*)::int FROM pg_class WHERE relowner = pg_roles.oid) AS "ownedRelations"
+    FROM pg_roles WHERE rolname = current_user
+  `);
+  assert.deepEqual(role, {
+    schema: "rt_auth", rolbypassrls: false, rolsuper: false, rolcreaterole: false,
+    rolcreatedb: false, rolreplication: false, canCreate: false, ownedRelations: 0,
+  });
+  assert.deepEqual((await admin.query(`
+    SELECT rolname, rolcanlogin, rolpassword LIKE 'SCRAM-SHA-256$%' AS scram
+    FROM pg_authid WHERE rolname IN ('auth_test_login', 'renttruth_auth_runtime') ORDER BY rolname
+  `)).rows, [
+    { rolname: "auth_test_login", rolcanlogin: true, scram: true },
+    { rolname: "renttruth_auth_runtime", rolcanlogin: false, scram: null },
+  ]);
+  for (const sql of [
+    'ALTER TABLE rt_auth."user" ADD COLUMN forbidden text',
+    "TRUNCATE rt_auth.verification",
+    "SELECT * FROM public.buildings",
+    "SELECT * FROM public.catalog_public_building_profiles",
+    "UPDATE public.buildings SET published_at = now()",
+    "SELECT * FROM catalog_import.import_runs",
+    "SELECT * FROM catalog_import.publication_plan_rows",
+    "SELECT * FROM catalog_import.publication_batch_receipts",
+  ]) await assert.rejects(runtime.query(sql), { code: "42501" });
+
+  await catalog.query("SELECT * FROM public.catalog_public_building_profiles");
+  for (const table of ['"user"', "session", "account", "verification", '"twoFactor"', '"rateLimit"']) {
+    await assert.rejects(catalog.query(`SELECT * FROM rt_auth.${table}`), { code: "42501" });
+  }
+
+  const migrationPlan = await getMigrations(authOptions(admin));
+  assert.deepEqual(migrationPlan.toBeCreated, []);
+  assert.deepEqual(migrationPlan.toBeAdded, []);
+  assert.deepEqual(migrationPlan.toBeAddedIndexes, []);
+  assert.deepEqual(migrationPlan.schemaProblems, []);
+
+  const auth = betterAuth(authOptions(runtime));
+  const passwordBody = { email, password };
+  const signUp = () => auth.api.signUpEmail({ body: { ...passwordBody, name: "" } });
+  const signIn = () => auth.api.signInEmail({ body: passwordBody });
+  process.env.NODE_ENV = "production";
+  await assert.rejects(signUp, { statusCode: 503 });
+  assert.equal((await runtime.query('SELECT count(*)::int AS count FROM "user"')).rows[0].count, 0);
+  process.env.NODE_ENV = "test";
+
+  assert.equal((await publicRequest("register", { email })).status, 202);
+  const message = takeTestAuthMail("verification");
+  assert.equal(message.email, email);
+  await assert.rejects(signIn, { statusCode: 401 });
+  await completeRegistration(verificationToken(message.url), password);
+  t.after(async () => { await Promise.all([getAuthPostgresPool().end(), getAuthLockPool().end()]); });
+  const signedIn = await auth.api.signInEmail({ body: passwordBody, asResponse: true });
+  assert.match(signedIn.headers.get("set-cookie"), /HttpOnly; Secure; SameSite=Lax/i);
+  assert.equal((await runtime.query('SELECT count(*)::int AS count FROM session')).rows[0].count, 1);
+
+  await auth.api.requestPasswordReset({ body: { email, redirectTo: origin + "/reset" } });
+  const reset = takeTestAuthMail("password-reset");
+  const token = verificationToken(reset.url);
+  await auth.api.resetPassword({ body: { token, newPassword: randomBytes(24).toString("hex") } });
+  assert.equal((await runtime.query('SELECT count(*)::int AS count FROM session')).rows[0].count, 0);
+
+  await t.test("registration rejects cross-origin, native endpoints and invalid input", async () => {
+    assert.equal((await publicRequest("register", registrationBody(email), {
+      Origin: "https://foreign.example.test",
+    })).status, 403);
+    assert.equal((await publicRequest("register", registrationBody(email), {
+      "Sec-Fetch-Site": "cross-site",
+    })).status, 403);
+    assert.equal((await publicRequest("sign-in/email", { email, password })).status, 404);
+    assert.equal((await publicRequest("request-password-reset", { email })).status, 404);
+    assert.equal((await publicRequest("register", { ...registrationBody(email), name: "Unexpected" })).status, 400);
+    assert.equal((await publicRequest("register", { email, password: "short" })).status, 400);
+    assert.equal((await publicRequest("register", { email: "x".repeat(4096) })).status, 400);
+    process.env.NODE_ENV = "production";
+    try {
+      assert.equal((await publicRequest("register", registrationBody("closed@example.test"))).status, 503);
+    } finally {
+      process.env.NODE_ENV = "test";
+    }
+  });
+
+  await t.test("parallel sign-up and forwarded-header changes cannot exceed the address budget", async () => {
+    const address = "parallel@example.test";
+    const responses = await Promise.all(Array.from({ length: 8 }, (_, index) => {
+      const value = index % 2 ? address.toUpperCase() : address;
+      return publicRequest("register", registrationBody(value), {
+        "X-Forwarded-For": `192.0.2.${index + 1}`,
+        "X-Real-IP": `198.51.100.${index + 1}`,
+      });
+    }));
+    const messages = await Promise.all(responses.map(async response => {
+      assert.equal(response.status, 202);
+      assert.equal(response.headers.get("set-cookie"), null);
+      const body = await response.json();
+      assert.deepEqual(Object.keys(body), ["message"]);
+      return body.message;
+    }));
+    assert.equal(new Set(messages).size, 1);
+    assert.equal((await runtime.query('SELECT count(*)::int AS count FROM "user" WHERE email = $1', [address])).rows[0].count, 0);
+    assert.equal((await runtime.query(`SELECT count FROM "rateLimit" WHERE key = $1`, [`registration:email:${quotaHash("registration-email:" + address)}`])).rows[0].count, 3);
+    assert.equal((await runtime.query('SELECT count(*)::int AS count FROM session')).rows[0].count, 0);
+    assert.ok(takeTestAuthMail("verification"));
+    assert.equal((await publicRequest("resend-verification", { email: address })).status, 202);
+    assert.equal(takeTestAuthMail("verification"), undefined);
+  });
+
+  await t.test("verification resend, invalid and expired links, and repeat confirmation", async () => {
+    const address = "confirm@example.test";
+    assert.equal((await publicRequest("register", registrationBody(address))).status, 202);
+    takeTestAuthMail("verification");
+    assert.equal((await publicRequest("resend-verification", { email: address })).status, 202);
+    const link = takeTestAuthMail("verification").url;
+    assert.equal(new URL(link).search, "");
+    const token = verificationToken(link);
+    const legacyPassword = password + "-legacy";
+    await auth.api.signUpEmail({ body: { email: address, password: legacyPassword, name: "" } });
+    const legacyToken = verificationToken(takeTestAuthMail("verification").url);
+    assert.equal((await publicRequest("verify-email", { token: legacyToken })).status, 400);
+    await assert.rejects(auth.api.verifyEmail({ query: { token: legacyToken } }), { statusCode: 404 });
+    assert.equal((await publicRequest("set-registration-password", {
+      token, password, passwordConfirmation: password,
+    })).status, 400);
+    const confirmations = await Promise.all([0, 1].map(() => publicRequest("verify-email", { token })));
+    assert.deepEqual(confirmations.map(response => response.status).sort(), [200, 400]);
+    const { setupToken } = await confirmations.find(response => response.ok).json();
+    assert.equal((await publicRequest("sign-in", { email: address, password: legacyPassword })).status, 401);
+    const finish = () => publicRequest("set-registration-password", { token: setupToken, password, passwordConfirmation: password });
+    const completions = await Promise.all([finish(), finish()]);
+    assert.deepEqual(completions.map(response => response.status).sort(), [200, 400]);
+    assert.equal((await publicRequest("sign-in", { email: address, password: legacyPassword })).status, 401);
+    const login = await publicRequest("sign-in", { email: address, password });
+    assert.equal(login.status, 200);
+    await publicRequest("sign-out", {}, { Cookie: sessionCookie(login).split(";")[0] });
+
+    const expiredAddress = "expired@example.test";
+    await auth.api.signUpEmail({ body: { email: expiredAddress, password, name: "" } });
+    takeTestAuthMail("verification");
+    assert.equal((await publicRequest("register", { email: expiredAddress })).status, 202);
+    const expiredToken = verificationToken(takeTestAuthMail("verification").url);
+    await runtime.query(`UPDATE verification SET "expiresAt" = now() - interval '1 second'
+      WHERE value = $1 AND identifier LIKE 'registration:email:%'`, [expiredAddress]);
+    const response = await publicRequest("verify-email", { token: expiredToken });
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).message, /expired/);
+  });
+
+  await t.test("timing smoke test compares known and unknown addresses", async () => {
+    const timings = [];
+    for (let index = 0; index < 8; index++) {
+      const known = `known-${index}@example.test`;
+      const unknown = `unknown-${index}@example.test`;
+      await auth.api.signUpEmail({ body: { email: known, password, name: "" } });
+      takeTestAuthMail("verification");
+      await runtime.query('UPDATE "user" SET "emailVerified"=true WHERE email=$1', [known]);
+      const samples = {};
+      for (const address of index % 2 ? [known, unknown] : [unknown, known]) {
+        const start = performance.now();
+        const response = await publicRequest("register", registrationBody(address));
+        samples[address] = performance.now() - start;
+        assert.equal(response.status, 202);
+        assert.ok(samples[address] >= 735);
+        assert.deepEqual(Object.keys(await response.json()), ["message"]);
+      }
+      timings.push(samples[known] - samples[unknown]);
+    }
+    timings.sort((a, b) => a - b);
+    assert.ok(Math.abs((timings[3] + timings[4]) / 2) < 75, "Median paired difference exceeds 75 ms");
+    t.diagnostic(`Median paired sign-up timing difference: ${((timings[3] + timings[4]) / 2).toFixed(1)} ms`);
+    const resendTimings = [];
+    for (let index = 0; index < 4; index++) {
+      const known = `known-${index}@example.test`;
+      const unknown = `missing-${index}@example.test`;
+      const addresses = index % 2 ? [known, unknown] : [unknown, known];
+      const measurements = [];
+      for (const address of addresses) {
+        const start = performance.now();
+        const response = await publicRequest("resend-verification", { email: address });
+        measurements.push(performance.now() - start);
+        assert.equal(response.status, 202);
+        assert.deepEqual(Object.keys(await response.json()), ["message"]);
+      }
+      resendTimings.push((measurements[0] - measurements[1]) * (index % 2 ? 1 : -1));
+    }
+    resendTimings.sort((a, b) => a - b);
+    const median = (resendTimings[1] + resendTimings[2]) / 2;
+    assert.ok(Math.abs(median) < 75, "Median paired resend difference exceeds 75 ms");
+    t.diagnostic(`Median paired resend timing difference: ${median.toFixed(1)} ms`);
+  });
+
+  await t.test("seven-day cleanup preserves verified and recent users", async () => {
+    await runtime.query(`UPDATE "user" SET "createdAt" = now() - interval '8 days' WHERE email IN ($1, $2)`,
+      ["confirm@example.test", "expired@example.test"]);
+    const cleanup = await readFile(new URL("../scripts/auth/cleanup.sql", import.meta.url), "utf8");
+    await runtime.query(`
+      INSERT INTO session (id, token, "updatedAt", "expiresAt", "userId")
+      SELECT 'retention-' || days, 'retention-' || days, now(), now() - days * interval '1 day', id
+      FROM "user" CROSS JOIN (VALUES (8), (5), (-1)) AS age(days) WHERE email = $1
+    `, ["confirm@example.test"]);
+    await runtime.query(await readFile(new URL("../scripts/auth/cleanup-sessions.sql", import.meta.url), "utf8"));
+    await runtime.query(cleanup);
+    const retained = await runtime.query("SELECT id FROM session WHERE id LIKE 'retention-%' ORDER BY id");
+    assert.deepEqual(retained.rows.map(row => row.id), ["retention--1", "retention-5"]);
+    await runtime.query("DELETE FROM session WHERE id LIKE 'retention-%'");
+    const result = await runtime.query(`SELECT email FROM "user" WHERE email IN ($1, $2, $3) ORDER BY email`,
+      ["confirm@example.test", "expired@example.test", "parallel@example.test"]);
+    assert.deepEqual(result.rows.map(row => row.email), ["confirm@example.test"]);
+  });
+
+  await t.test("sign-in, sliding sessions, CSRF and logout through the public allowlist", async () => {
+    const address = "signin@example.test";
+    const credentials = { email: address, password };
+    assert.equal((await publicRequest("register", { email: address })).status, 202);
+    const verification = verificationToken(takeTestAuthMail("verification").url);
+    const start = performance.now();
+    const unverified = await publicRequest("sign-in", credentials);
+    assert.ok(performance.now() - start >= 735);
+    const missing = await publicRequest("sign-in", { email: "no-signin@example.test", password });
+    assert.equal(unverified.status, 401);
+    assert.equal(missing.status, 401);
+    const rejected = await missing.json();
+    assert.deepEqual(await unverified.json(), rejected);
+    assert.equal(unverified.headers.get("set-cookie"), null);
+    await completeRegistration(verification, password);
+    const wrong = await publicRequest("sign-in", { ...credentials, password: password + "bad" });
+    assert.equal(wrong.status, 401);
+    assert.deepEqual(await wrong.json(), rejected);
+    assert.equal(wrong.headers.get("set-cookie"), null);
+    assert.equal((await publicRequest("sign-in", credentials, { Origin: "https://other.example.test" })).status, 403);
+    assert.equal((await publicRequest("sign-in", { ...credentials, callbackURL: "https://other.example.test" })).status, 400);
+    const login = await publicRequest("sign-in", credentials);
+    assert.equal(login.status, 200);
+    assert.equal(login.headers.get("location"), null);
+    assert.deepEqual(await login.json(), { message: "Signed in.", signedIn: true });
+    const cookie = sessionCookie(login);
+    for (const flags of [/HttpOnly/i, /Secure/i, /SameSite=Lax/i, /Max-Age=604800/i, /Path=\//i]) assert.match(cookie, flags);
+    assert.doesNotMatch(cookie, /;\s*Domain=/i);
+    const headers = { Cookie: cookie.split(";")[0] };
+    assert.equal((await publicRequest("sign-out", {}, { ...headers, Origin: "https://other.example.test" })).status, 403);
+    await runtime.query(`UPDATE session SET "updatedAt"=now()-interval '25 hours', "expiresAt"=now()+interval '5 days'
+      WHERE "userId"=(SELECT id FROM "user" WHERE email=$1)`, [address]);
+    const refreshed = await publicRequest("session-status", {}, headers);
+    assert.deepEqual(await refreshed.json(), { message: "Signed in.", signedIn: true });
+    assert.match(sessionCookie(refreshed), /Max-Age=604800/i);
+    const expiration = await runtime.query(`SELECT "expiresAt" > now()+interval '6 days 23 hours' AS extended
+      FROM session WHERE "userId"=(SELECT id FROM "user" WHERE email=$1)`, [address]);
+    assert.equal(expiration.rows[0].extended, true);
+    const logout = await publicRequest("sign-out", {}, headers);
+    assert.equal(logout.status, 200);
+    assert.match(sessionCookie(logout), /Max-Age=0/i);
+    assert.equal((await (await publicRequest("session-status", {}, headers)).json()).signedIn, false);
+
+    await pinQuota(`account:sign-in:${quotaHash("registration-email:" + address)}`, 3);
+    const guesses = await Promise.all(Array.from({ length: 6 }, (_, index) =>
+      publicRequest("sign-in", { ...credentials, password: password + "bad" },
+        { "X-Forwarded-For": `192.0.2.${index + 1}`, "X-Real-IP": `198.51.100.${index + 1}` })));
+    assert.deepEqual(guesses.map(response => response.status).sort(), [401, 401, 401, 429, 429, 429]);
+  });
+
+  await t.test("password recovery is neutral, expires, and consumes a token once while revoking sessions", async () => {
+    const address = "recovery@example.test";
+    const credentials = { email: address, password };
+    process.env.NODE_ENV = "production";
+    try {
+      assert.equal((await publicRequest("forgot-password", { email: address })).status, 503);
+    } finally {
+      process.env.NODE_ENV = "test";
+    }
+    await registerAccount(address, password);
+    const first = sessionCookie(await publicRequest("sign-in", credentials)).split(";")[0];
+    const second = sessionCookie(await publicRequest("sign-in", credentials)).split(";")[0];
+    const unknownStart = performance.now();
+    const missing = await publicRequest("forgot-password", { email: "missing-recovery@example.test" });
+    assert.ok(performance.now() - unknownStart >= 735);
+    assert.equal(takeTestAuthMail("password-reset"), undefined);
+    assert.equal((await publicRequest("forgot-password", { email: address, redirectTo: "https://other.example.test" })).status, 400);
+    assert.equal((await publicRequest("forgot-password", { email: address }, { "Sec-Fetch-Site": "cross-site" })).status, 403);
+    const knownStart = performance.now();
+    const recovery = await publicRequest("forgot-password", { email: address });
+    assert.ok(performance.now() - knownStart >= 735);
+    assert.equal(recovery.status, 202);
+    assert.equal(missing.status, 202);
+    assert.deepEqual(await recovery.json(), await missing.json());
+    const expired = new URL(takeTestAuthMail("password-reset").url);
+    assert.equal(expired.origin, origin);
+    assert.equal(expired.pathname, "/reset-password");
+    assert.equal(expired.search, "");
+    const lifetime = await runtime.query(`SELECT "expiresAt" > now()+interval '29 minutes' AND
+       "expiresAt" < now()+interval '31 minutes' AS valid FROM verification
+       WHERE value=(SELECT id FROM "user" WHERE email=$1)`, [address]);
+    assert.equal(lifetime.rows[0].valid, true);
+    await runtime.query(`UPDATE verification SET "expiresAt"=now()-interval '1 second'
+      WHERE value=(SELECT id FROM "user" WHERE email=$1)`, [address]);
+    const newPassword = randomBytes(24).toString("hex");
+    const resetBody = { password: newPassword, passwordConfirmation: newPassword };
+    assert.equal((await publicRequest("reset-password", { ...resetBody, token: verificationToken(expired.href) })).status, 400);
+    assert.equal((await publicRequest("forgot-password", { email: address })).status, 202);
+    const token = verificationToken(takeTestAuthMail("password-reset").url);
+    const reset = () => publicRequest("reset-password", { ...resetBody, token });
+    assert.equal((await publicRequest("reset-password", { ...resetBody, token }, { Origin: "https://other.example.test" })).status, 403);
+    const outcomes = await Promise.all([reset(), reset()]);
+    assert.deepEqual(outcomes.map(result => result.status).sort(), [200, 400]);
+    assert.equal((await reset()).status, 400);
+    for (const Cookie of [first, second]) {
+      assert.equal((await (await publicRequest("session-status", {}, { Cookie })).json()).signedIn, false);
+    }
+    assert.equal((await publicRequest("sign-in", credentials)).status, 401);
+    assert.equal((await publicRequest("sign-in", { email: address, password: newPassword })).status, 200);
+    const parallel = await Promise.all(Array.from({ length: 4 }, (_, index) =>
+      publicRequest("forgot-password", { email: address }, { "X-Forwarded-For": `192.0.2.${index + 1}` })));
+    assert.ok(parallel.every(response => response.status === 202));
+    const budget = await runtime.query(`SELECT max(count)::int AS count FROM "rateLimit" WHERE key LIKE 'account:forgot-email:%'`);
+    assert.equal(budget.rows[0].count, 3);
+    takeTestAuthMail("password-reset");
+  });
+
+  await t.test("private account projects owned sessions and rejects foreign, revoked and cross-site requests", async () => {
+    const owner = "account-owner@example.test";
+    const stranger = "account-stranger@example.test";
+    for (const address of [owner, stranger]) {
+      await registerAccount(address, password);
+    }
+    async function signIn(address, userAgent, pwd = password) {
+      const result = await publicRequest("sign-in", { email: address, password: pwd }, { "User-Agent": userAgent });
+      assert.equal(result.status, 200);
+      return { Cookie: sessionCookie(result).split(";")[0] };
+    }
+
+    const current = await signIn(owner, "Chrome/123.0 very-private-user-agent");
+    const other = await signIn(owner, "Firefox/123.0");
+    const external = await signIn(stranger, "Safari/123.0");
+    assert.equal((await publicRequest("account-details", {})).status, 401);
+    assert.equal((await publicRequest("list-sessions", {}, current)).status, 404);
+    assert.equal((await publicRequest("revoke-session", { token: "opaque" }, current)).status, 404);
+    assert.equal((await publicRequest("account-details", {}, { ...current, Origin: "https://other.example.test" })).status, 403);
+
+    await runtime.query(`UPDATE session SET "createdAt" = now() - interval '2 days',
+      "lastSeenAt" = now() - interval '1 day', "ipAddress" = '192.0.2.123'
+      WHERE "userId" = (SELECT id FROM "user" WHERE email = $1)`, [owner]);
+    const response = await publicRequest("account-details", {}, current);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const snapshot = (await response.json()).account;
+    assert.deepEqual(Object.keys(snapshot).sort(), ["createdAt", "email", "emailVerified", "role", "sessions", "twoFactorEnabled"]);
+    assert.equal(snapshot.role, "user");
+    assert.equal(snapshot.email, owner);
+    assert.equal(snapshot.emailVerified, true);
+    assert.equal(snapshot.sessions.length, 2);
+    for (const session of snapshot.sessions) {
+      assert.deepEqual(Object.keys(session).sort(), ["browser", "current", "handle", "lastActivity"]);
+      assert.match(session.handle, /^[a-f0-9]{64}$/);
+    }
+    assert.equal(snapshot.sessions[0].current, true);
+    assert.equal(snapshot.sessions[0].browser, "Chrome");
+    assert.ok(Date.now() - Date.parse(snapshot.sessions[0].lastActivity) < 60_000);
+    assert.doesNotMatch(JSON.stringify(snapshot), /very-private-user-agent|192\.0\.2\.123/);
+    const externalDetails = (await (await publicRequest("account-details", {}, external)).json()).account;
+    const foreign = await publicRequest("end-session", { handle: externalDetails.sessions[0].handle }, current);
+    assert.equal(foreign.status, 404);
+    assert.equal((await publicRequest("account-details", {}, external)).status, 200);
+    const target = { handle: snapshot.sessions[1].handle };
+    const ended = await Promise.all([publicRequest("end-session", target, current), publicRequest("end-session", target, current)]);
+    assert.deepEqual(ended.map(result => result.status).sort(), [200, 404]);
+    assert.equal((await publicRequest("account-details", {}, other)).status, 401);
+
+    const another = await signIn(owner, "Edge");
+    assert.equal((await publicRequest("end-other-sessions", {}, current)).status, 200);
+    assert.equal((await publicRequest("account-details", {}, another)).status, 401);
+    assert.equal((await publicRequest("account-details", {}, current)).status, 200);
+
+    const changeTarget = await signIn(owner, "Firefox");
+    const newPassword = randomBytes(24).toString("hex");
+    const change = { currentPassword: password, password: newPassword, passwordConfirmation: newPassword };
+    assert.equal((await publicRequest("change-password", change, {
+      ...current, "Sec-Fetch-Site": "cross-site",
+    })).status, 403);
+    assert.equal((await publicRequest("change-password", { ...change, currentPassword: password + "incorrect" }, current)).status, 400);
+    assert.equal((await publicRequest("account-details", {}, changeTarget)).status, 200);
+    const changes = await Promise.all([publicRequest("change-password", change, current), publicRequest("change-password", change, changeTarget)]);
+    assert.deepEqual(changes.map(result => result.status).sort(), [200, 401]);
+    const rotated = changes.find(result => result.status === 200);
+    assert.deepEqual(Object.keys(await rotated.json()).sort(), ["message", "signedIn"]);
+    const updated = { Cookie: sessionCookie(rotated).split(";")[0] };
+    for (const old of [current, changeTarget]) assert.equal((await publicRequest("account-details", {}, old)).status, 401);
+    assert.equal((await publicRequest("sign-in", { email: owner, password })).status, 401);
+    const anotherDevice = await signIn(owner, "Safari", newPassword);
+    const ownerId = (await runtime.query('SELECT id FROM "user" WHERE email=$1', [owner])).rows[0].id;
+    await pinQuota(`account:private:password:${quotaHash("account-quota:" + ownerId)}`, 3);
+    const throttled = await Promise.all(Array.from({ length: 4 }, () => publicRequest("change-password", {
+      ...change, currentPassword: password + "incorrect",
+    }, updated)));
+    assert.deepEqual(throttled.map(result => result.status).sort(), [400, 400, 429, 429]);
+    const all = await publicRequest("end-all-sessions", {}, updated);
+    assert.equal(all.status, 200);
+    assert.match(sessionCookie(all), /Max-Age=0/i);
+    assert.equal((await publicRequest("account-details", {}, updated)).status, 401);
+    assert.equal((await publicRequest("account-details", {}, anotherDevice)).status, 401);
+    assert.equal((await publicRequest("account-details", {}, external)).status, 200);
+  });
+
+  const operatorPassword = randomBytes(24).toString("hex");
+  await admin.query(`CREATE ROLE auth_test_access_operator LOGIN NOBYPASSRLS PASSWORD '${operatorPassword}';
+    GRANT renttruth_access_operator TO auth_test_access_operator;`);
+  const operatorUrl = new URL(url);
+  operatorUrl.username = "auth_test_access_operator";
+  operatorUrl.password = operatorPassword;
+  const operator = new Pool({ connectionString: operatorUrl.href, max: 2 });
+  t.after(() => operator.end());
+  const changeAccess = (operation, address, role = null) =>
+    operator.query("SELECT rt_access.operator_change($1, $2, $3)", [operation, address, role]);
+  const cli = (...args) => promisify(execFile)(process.execPath, ["scripts/auth/access.mjs", ...args], {
+    env: { ...process.env, RENTTRUTH_ACCESS_OPERATOR_DATABASE_URL: operatorUrl.href },
+  });
+
+  await t.test("privilege isolation, mandatory staff TOTP, one-use backup codes, expiry and operator recovery", async () => {
+    async function enroll(address) {
+      const credentials = { email: address, password };
+      await registerAccount(address, password);
+      const login = await publicRequest("sign-in", credentials);
+      assert.equal(login.status, 200);
+      const cookie = { Cookie: sessionCookie(login).split(";")[0] };
+      const setup = await publicRequest("totp-setup", { password }, cookie);
+      assert.equal(setup.status, 200);
+      const details = (await setup.json()).totp;
+      const key = new URL(details.uri).searchParams.get("secret");
+      const enabled = await publicRequest("totp-enable", { code: await otpCode(key) }, cookie);
+      assert.equal(enabled.status, 200);
+      assert.equal((await publicRequest("account-details", {}, cookie)).status, 401);
+      return { address, key, backup: details.backupCodes[0], credentials };
+    }
+    async function begin(subject, pwd = password) {
+      const first = await publicRequest("sign-in", { email: subject.address, password: pwd });
+      assert.equal(first.status, 202);
+      assert.equal((await first.json()).secondFactorRequired, true);
+      return challengeCookie(first);
+    }
+    async function verify(subject, pending) {
+      const finish = await publicRequest("sign-in-totp", { code: await otpCode(subject.key) }, pending);
+      assert.equal(finish.status, 200);
+      assert.deepEqual(await finish.json(), { message: "Signed in.", signedIn: true });
+      return { Cookie: sessionCookie(finish).split(";")[0] };
+    }
+
+    const staff = await enroll("staff-admin@example.test");
+    const optional = await enroll("optional-factor@example.test");
+    await assert.rejects(runtime.query("UPDATE rt_access.principals SET role = 'admin'"), { code: "42501" });
+    await assert.rejects(runtime.query("SELECT rt_access.operator_change('bootstrap-admin', $1, NULL)", [staff.address]), { code: "42501" });
+    await assert.rejects(operator.query('SELECT * FROM rt_auth."twoFactor"'), { code: "42501" });
+    await assert.rejects(runtime.query("SELECT * FROM rt_access.security_events"), { code: "42501" });
+    await assert.rejects(runtime.query("SELECT * FROM rt_access.residency_assignments"), { code: "42501" });
+    await assert.rejects(changeAccess("set-role", "resident@example.test", "moderator"), { code: "22023" });
+    assert.equal((await publicRequest("register", { ...registrationBody("role-attempt@example.test"), role: "admin" })).status, 400);
+
+    const pending = await begin(optional);
+    const attempts = await Promise.all(Array.from({ length: 2 }, () =>
+      publicRequest("sign-in-backup", { code: optional.backup }, pending)));
+    assert.deepEqual(attempts.map(response => response.status).sort(), [200, 401]);
+    const optionalCookie = { Cookie: sessionCookie(attempts.find(response => response.status === 200)).split(";")[0] };
+    assert.equal((await publicRequest("staff-security-events", {}, optionalCookie)).status, 403);
+    const later = await begin(optional);
+    assert.equal((await publicRequest("sign-in-backup", { code: optional.backup }, later)).status, 401);
+
+    const staffBefore = await verify(staff, await begin(staff));
+    const staleChallenge = await begin(staff);
+    const firstAdministrator = await cli("bootstrap-admin", staff.address);
+    assert.match(firstAdministrator.stdout, /operation completed/);
+    await assert.rejects(changeAccess("bootstrap-admin", optional.address), { code: "22023" });
+    assert.equal((await publicRequest("account-details", {}, staffBefore)).status, 401);
+    assert.equal((await publicRequest("sign-in-totp", { code: await otpCode(staff.key) }, staleChallenge)).status, 401);
+
+    const moderatorChanges = await Promise.all([
+      changeAccess("set-role", optional.address, "moderator"),
+      changeAccess("set-role", optional.address, "moderator"),
+    ]);
+    assert.equal(moderatorChanges.length, 2);
+    assert.equal((await admin.query(`SELECT count(*)::int AS count FROM rt_access.security_events e
+      JOIN rt_auth."user" u ON u.id=e.target_user_id WHERE u.email=$1 AND e.action='set-role'`, [optional.address])).rows[0].count, 1);
+    assert.equal((await publicRequest("account-details", {}, optionalCookie)).status, 401);
+    assert.equal((await publicRequest("sign-in-totp", { code: await otpCode(optional.key) }, later)).status, 401);
+    const moderator = await verify(optional, await begin(optional));
+    assert.equal((await publicRequest("staff-security-events", {}, moderator)).status, 403);
+    await cli("block", optional.address);
+    assert.equal((await publicRequest("account-details", {}, moderator)).status, 401);
+    assert.equal((await publicRequest("sign-in", optional.credentials)).status, 401);
+
+    const adminPending = await begin(staff);
+    assert.equal((await publicRequest("account-details", {}, adminPending)).status, 401);
+    assert.equal((await publicRequest("two-factor/verify-totp", { code: await otpCode(staff.key) }, adminPending)).status, 404);
+    assert.equal((await publicRequest("sign-in-totp", { code: await otpCode(staff.key), trustDevice: true }, adminPending)).status, 400);
+    assert.equal((await publicRequest("sign-in-backup", { code: staff.backup }, adminPending)).status, 401);
+    const staffCookie = await verify(staff, adminPending);
+    const lastAdmin = await publicRequest("delete-account", {
+      confirmation: "DELETE", password, code: await otpCode(staff.key),
+    }, staffCookie);
+    assert.equal(lastAdmin.status, 409);
+    await assert.rejects(changeAccess("block", staff.address), { code: "RT001" });
+    await assert.rejects(changeAccess("set-role", staff.address, "user"), { code: "RT001" });
+    assert.equal((await publicRequest("account-details", {}, staffCookie)).status, 200);
+    assert.equal((await publicRequest("staff-security-events", {}, staffCookie)).status, 403);
+    assert.equal((await publicRequest("totp-disable", { password, code: await otpCode(staff.key) }, staffCookie)).status, 403);
+    assert.equal((await publicRequest("staff-reauth", { password, code: await otpCode(staff.key) }, staffCookie)).status, 200);
+    const audit = await publicRequest("staff-security-events", {}, staffCookie);
+    assert.equal(audit.status, 200);
+    assert.deepEqual(Object.keys((await audit.json()).events[0]).sort(), ["action", "actor_source", "occurred_at"]);
+    await admin.query(`UPDATE rt_access.session_assurance a SET reauth_at=now()-interval '6 minutes'
+      FROM rt_auth.session s JOIN rt_auth."user" u ON u.id=s."userId"
+      WHERE a.session_id=s.id AND u.email=$1`, [staff.address]);
+    assert.equal((await publicRequest("staff-security-events", {}, staffCookie)).status, 403);
+    const ttl = await admin.query(`SELECT extract(epoch FROM s."expiresAt"-s."createdAt")::int AS ttl
+      FROM rt_auth.session s JOIN rt_auth."user" u ON u.id=s."userId" WHERE u.email=$1`, [staff.address]);
+    assert.equal(ttl.rows[0].ttl, 28800);
+    await admin.query(`UPDATE rt_auth.session SET "createdAt"=now()-interval '7 hours 59 minutes'
+      WHERE "userId"=(SELECT id FROM rt_auth."user" WHERE email=$1)`, [staff.address]);
+    assert.equal((await publicRequest("account-details", {}, staffCookie)).status, 200);
+    await admin.query(`UPDATE rt_auth.session SET "createdAt"=now()-interval '8 hours 1 second'
+      WHERE "userId"=(SELECT id FROM rt_auth."user" WHERE email=$1)`, [staff.address]);
+    assert.equal((await publicRequest("staff-security-events", {}, staffCookie)).status, 401);
+
+    const priorPasswordChallenge = await begin(staff);
+    const recovery = await publicRequest("forgot-password", { email: staff.address });
+    assert.equal(recovery.status, 202);
+    const token = verificationToken(takeTestAuthMail("password-reset").url);
+    const newPassword = randomBytes(24).toString("hex");
+    assert.equal((await publicRequest("reset-password", { token, password: newPassword, passwordConfirmation: newPassword })).status, 200);
+    assert.equal((await publicRequest("sign-in-totp", { code: await otpCode(staff.key) }, priorPasswordChallenge)).status, 401);
+    const newChallenge = await begin(staff, newPassword);
+    assert.equal((await publicRequest("account-details", {}, newChallenge)).status, 401);
+    await cli("unblock", optional.address);
+    await changeAccess("set-role", optional.address, "admin");
+    await cli("recover-staff", staff.address);
+    assert.equal((await publicRequest("sign-in-totp", { code: await otpCode(staff.key) }, newChallenge)).status, 401);
+    const recovered = await admin.query(`
+      SELECT p.role, p.status, u."twoFactorEnabled" FROM rt_access.principals p
+      JOIN rt_auth."user" u ON u.id = p.user_id WHERE u.email = $1`, [staff.address]);
+    assert.deepEqual(recovered.rows[0], { role: "user", status: "blocked", twoFactorEnabled: false });
+    await cli("unblock", staff.address);
+    const restored = await admin.query(`
+      SELECT p.role, p.status FROM rt_access.principals p JOIN rt_auth."user" u ON u.id=p.user_id
+      WHERE u.email=$1`, [staff.address]);
+    assert.deepEqual(restored.rows[0], { role: "user", status: "active" });
+
+    const voluntary = await enroll("voluntary-factor@example.test");
+    const voluntaryCookie = await verify(voluntary, await begin(voluntary));
+    const disabled = await publicRequest("totp-disable", { password, code: await otpCode(voluntary.key) }, voluntaryCookie);
+    assert.equal(disabled.status, 200);
+    assert.equal((await publicRequest("account-details", {}, voluntaryCookie)).status, 401);
+    assert.equal((await publicRequest("sign-in", voluntary.credentials)).status, 200);
+
+    const departing = await enroll("departing-moderator@example.test");
+    const departingId = (await admin.query('SELECT id FROM rt_auth."user" WHERE email=$1', [departing.address])).rows[0].id;
+    await changeAccess("set-role", departing.address, "moderator");
+    const departure = await verify(departing, await begin(departing));
+    const confirm = { confirmation: "DELETE", password };
+    assert.equal((await publicRequest("delete-account", confirm, departure)).status, 400);
+    assert.equal((await publicRequest("delete-account", { ...confirm, code: "abcdef" }, departure)).status, 400);
+    const deleteStaff = async cookie => publicRequest("delete-account", { ...confirm, code: await otpCode(departing.key) }, cookie);
+    const [erasure, demotion] = await Promise.allSettled([
+      deleteStaff(departure), changeAccess("set-role", departing.address, "user"),
+    ]);
+    assert.equal(erasure.status, "fulfilled");
+    if (erasure.value.status === 401) {
+      assert.equal(demotion.status, "fulfilled");
+      assert.equal((await deleteStaff(await verify(departing, await begin(departing)))).status, 200);
+    } else {
+      assert.equal(erasure.value.status, 200);
+      assert.equal(demotion.status, "rejected");
+      assert.equal(demotion.reason.code, "22023");
+    }
+    assert.equal((await publicRequest("account-details", {}, departure)).status, 401);
+    assert.equal((await admin.query('SELECT 1 FROM rt_auth."twoFactor" WHERE "userId"=$1', [departingId])).rowCount, 0);
+    assert.equal((await admin.query("SELECT 1 FROM rt_access.principals WHERE user_id=$1", [departingId])).rowCount, 0);
+    await registerAccount(departing.address, password);
+    const replacement = (await admin.query(`SELECT p.role,u.id,u."emailVerified" FROM rt_access.principals p
+      JOIN rt_auth."user" u ON u.id=p.user_id WHERE u.email=$1`, [departing.address])).rows[0];
+    assert.notEqual(replacement.id, departingId);
+    assert.equal(replacement.role, "user");
+    assert.equal(replacement.emailVerified, true);
+  });
+
+  await t.test("atomic account erasure, stale tokens, registration as a new user and offline replay", async () => {
+    const address = "erasure@example.test";
+    const witness = "erasure-witness@example.test";
+    const confirm = { confirmation: "DELETE", password };
+    async function signIn(email, pwd = password) {
+      const response = await publicRequest("sign-in", { email, password: pwd });
+      assert.equal(response.status, 200);
+      return { Cookie: sessionCookie(response).split(";")[0] };
+    }
+    async function provision(email) {
+      return registerAccount(email, password);
+    }
+    const oldVerification = await provision(address);
+    await provision(witness);
+    const old = (await admin.query('SELECT id FROM rt_auth."user" WHERE email=$1', [address])).rows[0].id;
+    const witnessId = (await admin.query('SELECT id FROM rt_auth."user" WHERE email=$1', [witness])).rows[0].id;
+    const first = await signIn(address);
+    const second = await signIn(address);
+    const other = await signIn(witness);
+    await admin.query("INSERT INTO rt_access.residency_assignments(case_id, user_id) VALUES (gen_random_uuid(), $1)", [old]);
+    assert.equal((await publicRequest("forgot-password", { email: address })).status, 202);
+    const oldReset = verificationToken(takeTestAuthMail("password-reset").url);
+    await assert.rejects(runtime.query('DELETE FROM rt_auth."user" WHERE id=$1', [old]), { code: "42501" });
+    await assert.rejects(runtime.query("SELECT rt_access.purge_identity($1)", [old]), { code: "42501" });
+    await assert.rejects(runtime.query("SELECT rt_access.replay_recovery('[]', now())"), { code: "42501" });
+    assert.equal((await publicRequest("delete-user", { password }, first)).status, 404);
+    assert.equal((await publicRequest("delete-account", confirm)).status, 401);
+    assert.equal((await publicRequest("delete-account", confirm, { ...first, Origin: "https://foreign.example.test" })).status, 403);
+    assert.equal((await publicRequest("delete-account", { ...confirm, userId: old }, other)).status, 400);
+    assert.equal((await publicRequest("delete-account", { ...confirm, confirmation: "delete" }, first)).status, 400);
+    assert.equal((await publicRequest("delete-account", { ...confirm, password: password + "wrong" }, first)).status, 403);
+
+    await admin.query(`
+      CREATE FUNCTION rt_access.test_erase_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'Synthetic failure'; END;
+      $$;
+      CREATE TRIGGER test_erase_failure BEFORE DELETE ON rt_auth."user"
+      FOR EACH ROW WHEN (OLD.email = 'erasure@example.test') EXECUTE FUNCTION rt_access.test_erase_failure();
+    `);
+    try {
+      assert.equal((await publicRequest("delete-account", confirm, first)).status, 503);
+      assert.equal((await publicRequest("account-details", {}, first)).status, 200);
+      assert.equal((await admin.query("SELECT 1 FROM rt_access.recovery_journal WHERE subject_id=$1 AND action='erase'", [old])).rowCount, 0);
+      assert.equal((await admin.query("SELECT 1 FROM rt_access.residency_assignments WHERE user_id=$1", [old])).rowCount, 1);
+    } finally {
+      await admin.query('DROP TRIGGER test_erase_failure ON rt_auth."user"; DROP FUNCTION rt_access.test_erase_failure()');
+    }
+    await pinQuota(`account:private:erase:${quotaHash("account-quota:" + old)}`, 0);
+
+    const newPassword = randomBytes(24).toString("hex");
+    const resetBody = { token: oldReset, password: newPassword, passwordConfirmation: newPassword };
+    const [eraseA, eraseB, competingLogin, competingReset, competingRevocation] = await Promise.all([
+      publicRequest("delete-account", confirm, first),
+      publicRequest("delete-account", confirm, first),
+      publicRequest("sign-in", { email: address, password }),
+      publicRequest("reset-password", resetBody),
+      publicRequest("end-other-sessions", {}, first),
+    ]);
+    const accepted = [eraseA, eraseB].filter(result => result.status === 200);
+    assert.ok([200, 401].includes(competingLogin.status));
+    assert.ok([200, 401].includes(competingRevocation.status));
+    assert.ok([200, 400].includes(competingReset.status));
+    if (competingReset.status === 200) {
+      assert.deepEqual([eraseA.status, eraseB.status], [401, 401]);
+      const current = await signIn(address, newPassword);
+      assert.equal((await publicRequest("delete-account", { ...confirm, password: newPassword }, current)).status, 200);
+    } else {
+      assert.equal(accepted.length, 1);
+      assert.match(sessionCookie(accepted[0]), /Max-Age=0/i);
+      assert.deepEqual([eraseA.status, eraseB.status].sort(), [200, 401]);
+    }
+    assert.equal((await publicRequest("delete-account", confirm, first)).status, 401);
+    for (const cookie of [first, second]) assert.equal((await publicRequest("account-details", {}, cookie)).status, 401);
+    if (competingLogin.status === 200) {
+      assert.equal((await publicRequest("account-details", {}, { Cookie: sessionCookie(competingLogin).split(";")[0] })).status, 401);
+    }
+    assert.equal((await publicRequest("account-details", {}, other)).status, 200);
+    assert.equal((await publicRequest("reset-password", resetBody)).status, 400);
+    assert.equal((await publicRequest("verify-email", { token: oldVerification })).status, 400);
+    assert.equal((await admin.query("SELECT 1 FROM rt_auth.account WHERE \"userId\"=$1", [old])).rowCount, 0);
+    assert.equal((await admin.query("SELECT 1 FROM rt_auth.verification WHERE value=$1", [old])).rowCount, 0);
+    assert.equal((await admin.query("SELECT 1 FROM rt_access.residency_assignments WHERE user_id=$1", [old])).rowCount, 0);
+    assert.equal((await admin.query("SELECT 1 FROM rt_access.security_events WHERE target_user_id=$1", [old])).rowCount, 0);
+    const ledger = (await admin.query("SELECT * FROM rt_access.recovery_journal WHERE subject_id=$1", [old])).rows;
+    assert.equal(ledger.length, 1);
+    assert.equal(ledger[0].action, "erase");
+    assert.deepEqual(Object.keys(ledger[0]).sort(), ["action", "event_id", "occurred_at", "subject_id"]);
+    assert.doesNotMatch(JSON.stringify(ledger), /@|password|token/i);
+
+    const restore = await admin.connect();
+    try {
+      await restore.query("BEGIN");
+      await restore.query("DELETE FROM rt_access.recovery_journal WHERE subject_id=$1", [old]);
+      await restore.query('INSERT INTO rt_auth."user"(id,name,email,"emailVerified") VALUES ($1,\'\',$2,true)', [old, address]);
+      const cutoff = (await restore.query("SELECT clock_timestamp() AS cutoff")).rows[0].cutoff;
+      const manifest = (await restore.query(`
+        SELECT gen_random_uuid() AS event_id, $1::text AS subject_id, 'restrict' AS action,
+          $2::timestamptz - interval '1 second' AS occurred_at
+      `, [witnessId, cutoff])).rows;
+      const events = JSON.stringify([...ledger, ...manifest]);
+      await restore.query("SELECT rt_access.replay_recovery($1, $2)", [events, cutoff]);
+      await restore.query("SELECT rt_access.replay_recovery($1, $2)", [events, cutoff]);
+      assert.equal((await restore.query('SELECT 1 FROM rt_auth."user" WHERE id=$1', [old])).rowCount, 0);
+      const state = (await restore.query("SELECT role,status FROM rt_access.principals WHERE user_id=$1", [witnessId])).rows[0];
+      assert.deepEqual(state, { role: "user", status: "blocked" });
+      assert.equal((await restore.query("SELECT 1 FROM rt_auth.session")).rowCount, 0);
+      assert.equal((await restore.query("SELECT 1 FROM rt_auth.verification")).rowCount, 0);
+    } finally {
+      await restore.query("ROLLBACK");
+      restore.release();
+    }
+
+    assert.equal((await publicRequest("register", registrationBody(address))).status, 202);
+    const verification = verificationToken(takeTestAuthMail("verification").url);
+    assert.equal((await publicRequest("sign-in", { email: address, password: newPassword })).status, 401);
+    await completeRegistration(verification, newPassword);
+    const recreated = (await admin.query(`
+      SELECT u.id,u."emailVerified",p.role FROM rt_auth."user" u
+      JOIN rt_access.principals p ON p.user_id=u.id WHERE u.email=$1`, [address])).rows[0];
+    assert.notEqual(recreated.id, old);
+    assert.equal(recreated.role, "user");
+    assert.equal(recreated.emailVerified, true);
+    assert.equal((await publicRequest("verify-email", { token: oldVerification })).status, 400);
+    const newCookie = await signIn(address, newPassword);
+    assert.equal((await publicRequest("account-details", {}, newCookie)).status, 200);
+    assert.equal((await admin.query("SELECT 1 FROM rt_access.residency_assignments WHERE user_id=$1", [recreated.id])).rowCount, 0);
+  });
+
+  await t.test("Chromium registration, account, TOTP, password recovery and erasure through HTTPS", {
+    skip: browserPort ? false : "Set RENTTRUTH_TEST_AUTH_HTTPS_PORT and the local certificate paths; run the Next build first",
+  }, async browserTest => {
+    await checkBrowser(browserTest, password, changeAccess);
+  });
+
+  await t.test("offline replay invalidates restored backup codes and preserves TOTP", async () => {
+    const address = "restored-codes@example.test";
+    await registerAccount(address, password);
+    const signIn = () => publicRequest("sign-in", { email: address, password });
+    const initial = { Cookie: sessionCookie(await signIn()).split(";")[0] };
+    const setup = await (await publicRequest("totp-setup", { password }, initial)).json();
+    const { uri, backupCodes } = setup.totp;
+    const key = new URL(uri).searchParams.get("secret");
+    assert.equal((await publicRequest("totp-enable", { code: await otpCode(key) }, initial)).status, 200);
+    await admin.query("SELECT rt_access.replay_recovery('[]', now())");
+    const challenge = await signIn();
+    assert.equal(challenge.status, 202);
+    assert.equal((await challenge.json()).backupAllowed, false);
+    const pending = challengeCookie(challenge);
+    assert.equal((await publicRequest("sign-in-backup", { code: backupCodes[0] }, pending)).status, 401);
+    assert.equal((await publicRequest("sign-in-totp", { code: await otpCode(key) }, pending)).status, 200);
+  });
+
+  await t.test("the global mail rate gate admits only one request at the limit", async () => {
+    await pinQuota("registration:email-delivery", 149);
+    const responses = await Promise.all(Array.from({ length: 6 }, (_, index) =>
+      publicRequest("resend-verification", { email: `budget-${index}@example.test` }),
+    ));
+    assert.deepEqual(responses.map(response => response.status).sort(), [202, 429, 429, 429, 429, 429]);
+  });
+});
+
+async function checkBrowser(t, password, changeAccess) {
+  const next = (await import("next")).default;
+  const app = next({ dev: false, hostname: "127.0.0.1", quiet: true });
+  await app.prepare();
+  t.after(() => app.close());
+  const backend = httpServer(app.getRequestHandler());
+  backend.listen(0, "127.0.0.1");
+  await once(backend, "listening");
+  t.after(() => { backend.closeAllConnections(); backend.close(); });
+  const builtOrigin = `http://127.0.0.1:${backend.address().port}`;
+  const anonymousAccount = await fetch(builtOrigin + "/account", { redirect: "manual" });
+  assert.equal(anonymousAccount.status, 307);
+  assert.equal(anonymousAccount.headers.get("location"), "/sign-in");
+  assert.match(anonymousAccount.headers.get("cache-control"), /no-store/);
+  assert.equal((await fetch(builtOrigin + "/api/auth/sign-in/email", { method: "POST" })).status, 404);
+  assert.equal((await fetch(builtOrigin + "/api/auth/register", {
+    method: "POST",
+    headers: { Origin: origin, "Content-Type": "application/json" },
+    body: JSON.stringify(registrationBody("production-closed@example.test")),
+  })).status, 503);
+  assert.equal((await fetch(builtOrigin + "/api/auth/forgot-password", {
+    method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+    body: JSON.stringify({ email: "production-closed@example.test" }),
+  })).status, 503);
+
+  const requestUrls = [];
+  const mailPaths = new Set(["/api/auth/register", "/api/auth/resend-verification", "/api/auth/forgot-password"]);
+  const proxy = httpsServer({
+    cert: await readFile(process.env.RENTTRUTH_TEST_AUTH_HTTPS_CERT),
+    key: await readFile(process.env.RENTTRUTH_TEST_AUTH_HTTPS_KEY),
+  }, async (request, response) => {
+    try {
+      requestUrls.push(request.url);
+      if (request.method === "POST" && mailPaths.has(request.url)) {
+        const result = await handleAuthRequest(new Request(origin + request.url, {
+          method: "POST", headers: request.headers, body: request, duplex: "half",
+        }), request.url.slice("/api/auth/".length));
+        const headers = Object.fromEntries(result.headers);
+        delete headers["set-cookie"];
+        response.writeHead(result.status, { ...headers, "Set-Cookie": result.headers.getSetCookie() });
+        response.end(await result.text());
+        return;
+      }
+      const upstream = httpRequest({
+        host: "127.0.0.1", port: backend.address().port, method: request.method,
+        path: request.url,
+        headers: { ...request.headers, "x-forwarded-proto": "https", "x-forwarded-host": request.headers.host },
+      }, incoming => {
+        response.writeHead(incoming.statusCode, incoming.headers);
+        incoming.pipe(response);
+      });
+      upstream.on("error", () => { response.statusCode = 502; response.end(); });
+      request.pipe(upstream);
+    } catch {
+      response.statusCode = 500;
+      response.end();
+    }
+  });
+  proxy.listen(Number(browserPort), "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(() => { proxy.closeAllConnections(); proxy.close(); });
+
+  const browser = await chromium.launch({
+    executablePath: process.env.RENTTRUTH_TEST_BROWSER_EXECUTABLE,
+  });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 375, height: 800 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(20000);
+  await page.goto(origin + "/sign-up");
+  await page.getByLabel("Email address").fill("browser@example.test");
+  assert.equal(await page.locator("input").count(), 1);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.getByRole("button", { name: "Send verification email", exact: true }).click();
+  await page.getByRole("status").getByText(/check your inbox/).waitFor();
+  assert.deepEqual(await context.cookies(), []);
+  await page.getByRole("button", { name: "Send verification email", exact: true }).click();
+  await page.getByRole("status").getByText(/check your inbox/).waitFor();
+  const message = takeTestAuthMail("verification");
+  await page.goto(message.url);
+  await page.waitForFunction(() => location.hash === "");
+  const verified = page.waitForResponse(response => new URL(response.url()).pathname === "/api/auth/verify-email");
+  await page.getByRole("button", { name: "Verify email" }).click();
+  assert.equal((await verified).status(), 200);
+  await page.getByRole("status").getByText(/Your email is verified/).waitFor();
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByLabel("Confirm password").fill(password);
+  await page.getByRole("button", { name: "Set password" }).click();
+  await page.getByRole("status").getByText(/Your account is ready/).waitFor();
+  assert.equal(new URL(page.url()).hash, "");
+  assert.deepEqual(await context.cookies(), []);
+  assert.ok(requestUrls.every(url => !url.includes(verificationToken(message.url)) && !url.includes(password)));
+  async function signIn(pwd) {
+    await page.getByRole("navigation", { name: "Account" }).getByRole("link", { name: "Sign In", exact: true }).click();
+    await page.getByLabel("Email address").fill("browser@example.test");
+    await page.getByLabel("Password", { exact: true }).fill(pwd);
+    const signedIn = page.waitForResponse(response => new URL(response.url()).pathname === "/api/auth/sign-in");
+    await page.getByRole("button", { name: "Sign In", exact: true }).click();
+    assert.equal((await signedIn).status(), 200);
+    await page.getByRole("button", { name: "Sign Out" }).waitFor();
+    assert.equal(new URL(page.url()).pathname, "/");
+  }
+  await signIn(password);
+  const [cookie] = await context.cookies();
+  assert.equal(cookie.secure && cookie.httpOnly, true);
+  assert.equal(cookie.domain, "127.0.0.1");
+  assert.equal(cookie.sameSite, "Lax");
+  assert.equal(await page.evaluate(() => document.cookie), "");
+  await page.getByRole("link", { name: "My Account" }).click();
+  await page.getByRole("heading", { name: "My account" }).waitFor();
+  await page.getByText("browser@example.test", { exact: true }).waitFor();
+  await page.getByText("Current session", { exact: true }).waitFor();
+  const accountPage = await page.request.get(origin + "/account");
+  assert.match(accountPage.headers()["cache-control"], /no-store/);
+  assert.ok(!(await accountPage.text()).includes("browser@example.test"));
+  await page.goto(origin + "/forgot-password");
+  await page.getByLabel("Email address").fill("browser@example.test");
+  await page.getByRole("button", { name: "Send reset link" }).click();
+  await page.getByRole("status").getByText(/check your inbox/).waitFor();
+  const recovery = takeTestAuthMail("password-reset");
+  await page.goto(recovery.url);
+  await page.waitForFunction(() => location.hash === "");
+  const newPassword = randomBytes(24).toString("hex");
+  await page.getByLabel("New password", { exact: true }).fill(newPassword);
+  await page.getByLabel("Confirm new password").fill(newPassword);
+  await page.getByRole("button", { name: "Reset password" }).click();
+  await page.getByRole("status").getByText(/Your password has been reset/).waitFor();
+  await page.getByRole("navigation", { name: "Account" }).getByRole("link", { name: "Sign In", exact: true }).waitFor();
+  assert.deepEqual(await context.cookies(), []);
+  await signIn(newPassword);
+  await page.getByRole("link", { name: "My Account" }).click();
+  await page.getByText("Current session", { exact: true }).waitFor();
+  const other = await browser.newContext({ ignoreHTTPSErrors: true, userAgent: "Firefox/123.0" });
+  t.after(() => other.close());
+  async function otherDeviceSignIn(pwd) {
+    const result = await other.request.post(origin + "/api/auth/sign-in", {
+      headers: { Origin: origin, "User-Agent": "Firefox/123.0" },
+      data: { email: "browser@example.test", password: pwd },
+    });
+    assert.equal(result.status(), 200);
+  }
+  await otherDeviceSignIn(newPassword);
+  await page.reload();
+  await page.getByRole("button", { name: "End session in Firefox" }).click();
+  await page.getByRole("status").getByText("Session ended.", { exact: true }).waitFor();
+  const refused = await other.request.get(origin + "/account", { maxRedirects: 0 });
+  assert.equal(refused.status(), 307);
+  await otherDeviceSignIn(newPassword);
+  const changedPassword = randomBytes(24).toString("hex");
+  await page.getByRole("region", { name: "Change password" }).getByLabel("Current password").fill(newPassword);
+  await page.getByLabel("New password", { exact: true }).fill(changedPassword);
+  await page.getByLabel("Confirm new password").fill(changedPassword);
+  await page.getByRole("button", { name: "Change password" }).click();
+  await page.getByRole("status").getByText(/Password changed/).waitFor();
+  assert.equal((await other.request.get(origin + "/account", { maxRedirects: 0 })).status(), 307);
+  await page.getByRole("button", { name: "Sign out on all devices", exact: true }).click();
+  await page.getByRole("heading", { name: "Sign in to RentTruth" }).waitFor();
+  assert.deepEqual(await context.cookies(), []);
+  assert.equal((await other.request.get(origin + "/account", { maxRedirects: 0 })).status(), 307);
+  await signIn(changedPassword);
+  await page.getByRole("link", { name: "My Account" }).click();
+  await page.getByRole("heading", { name: "Two-factor authentication" }).waitFor();
+  await page.getByLabel("Password", { exact: true }).fill(changedPassword);
+  await page.getByRole("button", { name: "Set up authenticator" }).click();
+  await page.getByText("Recovery codes", { exact: true }).waitFor();
+  const key = await page.locator("code").textContent();
+  await page.getByRole("checkbox", { name: "I saved my recovery codes." }).check();
+  await page.getByLabel("Authenticator code").fill(await otpCode(key));
+  await page.getByRole("button", { name: "Confirm setup" }).click();
+  await page.getByRole("heading", { name: "Sign in to RentTruth" }).waitFor();
+  await changeAccess("set-role", "browser@example.test", "moderator");
+  await page.getByLabel("Email address").fill("browser@example.test");
+  await page.getByLabel("Password", { exact: true }).fill(changedPassword);
+  const firstFactor = page.waitForResponse(response => new URL(response.url()).pathname === "/api/auth/sign-in");
+  await page.getByRole("button", { name: "Sign In", exact: true }).click();
+  assert.equal((await firstFactor).status(), 202);
+  await page.getByLabel("Authenticator code").fill(await otpCode(key));
+  assert.equal(await page.getByRole("button", { name: "Use a recovery code" }).count(), 0);
+  assert.equal((await page.request.get(origin + "/account", { maxRedirects: 0 })).status(), 307);
+  await page.getByRole("button", { name: "Verify code" }).click();
+  await page.getByRole("link", { name: "My Account" }).click();
+  await page.getByText(/An authenticator app is required for staff accounts/).waitFor();
+  const deletion = page.getByRole("region", { name: "Delete Account" });
+  await deletion.getByText(/You cannot undo it/).waitFor();
+  await deletion.getByLabel("Current password").fill(changedPassword);
+  await deletion.getByLabel("Authenticator code").fill(await otpCode(key));
+  await deletion.getByLabel("Type DELETE to confirm").fill("DELETE");
+  await deletion.getByRole("button", { name: "Permanently delete account" }).click();
+  await page.getByRole("status").getByText("Your account has been deleted.", { exact: true }).waitFor();
+  await page.getByRole("navigation", { name: "Account" }).getByRole("link", { name: "Sign In", exact: true }).waitFor();
+  assert.deepEqual(await context.cookies(), []);
+  assert.ok(requestUrls.every(url => !url.includes(verificationToken(recovery.url)) && !url.includes(newPassword)));
+}

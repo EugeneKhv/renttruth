@@ -1,6 +1,7 @@
 import "server-only";
 import { Pool } from "pg";
 import { safePostgresErrorCode } from "./postgres-error-code";
+import { validatePostgresTransport } from "./postgres-tls";
 
 const poolOptions = {
   max: 5,
@@ -29,10 +30,12 @@ function getConnectionString() {
   if (!connectionString) throw new PostgresConfigurationError("DATABASE_URL_MISSING");
 
   try {
-    const protocol = new URL(connectionString).protocol;
+    const url = new URL(connectionString);
+    const { protocol } = url;
     if (protocol !== "postgres:" && protocol !== "postgresql:") {
       throw new PostgresConfigurationError("DATABASE_URL_INVALID");
     }
+    validatePostgresTransport(url);
   } catch (error) {
     if (error instanceof PostgresConfigurationError) throw error;
     throw new PostgresConfigurationError("DATABASE_URL_INVALID");
