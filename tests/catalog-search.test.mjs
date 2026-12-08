@@ -3,7 +3,12 @@ import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import test from "node:test";
+import { randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
+import { applyPlan, createPlan, publicationCandidatesSql } from "../scripts/catalog-publication/publication.mts";
+import { finishImport, setupSql } from "../scripts/building-import/postgres.mts";
+import { snapshotFingerprint } from "../scripts/building-import/import-runs.mts";
+import { importLockSql } from "../scripts/building-import/watermarks.mts";
 import { executeCatalogAddressAutocomplete } from "../src/lib/server/catalog-address-autocomplete-core.ts";
 import { executeCatalogBuildingSearch } from "../src/lib/server/catalog-search-core.ts";
 import { executeCatalogBuildingProfile } from "../src/lib/server/catalog-profile-core.ts";
@@ -15,6 +20,10 @@ const migrations = [
   "20261207000100_create_catalog_reader_role.sql",
   "20261207000200_create_building_address_prefix_index.sql",
   "20261207000300_create_building_address_exact_index.sql",
+  "20261207000400_create_catalog_publication_controls.sql",
+  "20261207000500_enforce_catalog_publication_writes.sql",
+  "20261207000600_create_catalog_publication_plan_snapshots.sql",
+  "20261207000700_harden_catalog_publication_recovery.sql",
 ];
 
 async function applyMigrations(database) {
@@ -93,12 +102,87 @@ async function seedCatalog(database) {
         ($1, 'bin', $2, 'synthetic', now(), now()),
         ($1, 'base_bbl', '1000000002', 'synthetic', now(), NULL)
     `, [buildingId, bin]);
+    await database.query(`
+      INSERT INTO public.building_addresses
+        (building_id, borough_code, house_number, street_name, postal_code,
+         is_primary, source_name, retrieved_at)
+      VALUES ($1, 1, $2, 'Shared BBL Street', '10001', true, 'synthetic', now())
+    `, [buildingId, String(9000 + index)]);
   }
 
   await execute(`
     UPDATE public.building_addresses
     SET house_number = ' 37-12  ', street_name = ' 28TH   Avenue '
     WHERE building_id = '00000000-0000-0000-0000-000000000002';
+  `);
+  await attestPublishedFixtures(database);
+}
+
+async function attestPublishedFixtures(database) {
+  const execute = database.exec
+    ? (sql) => database.exec(sql)
+    : (sql) => database.query(sql);
+  await execute(`
+    UPDATE public.buildings
+    SET source_name = CASE WHEN source_name = 'NYC BUILDING_P (u9wf-3gbt)'
+      THEN source_name ELSE 'NYC BUILDING (5zhs-2jue)' END,
+      source_record_id = coalesce(source_record_id, 'fixture-building');
+    UPDATE public.building_identifiers
+    SET source_name = 'NYC BUILDING (5zhs-2jue)',
+      source_record_id = coalesce(source_record_id, 'fixture-identifier');
+    UPDATE public.building_addresses
+    SET source_name = 'NYC PAD (bc8t-ecyu)', source_record_id = NULL;
+  `);
+  await database.query(`
+    WITH counts AS (
+      SELECT count(*)::bigint AS count FROM public.buildings
+    ), run AS (
+      INSERT INTO catalog_import.import_runs
+        (scope, snapshot_sha256, rules_version, eligible_bins, processed_bins,
+         inserted_buildings, updated_buildings, unchanged_buildings)
+      SELECT 'full', repeat('a', 64), 3, count, count, count, 0, 0 FROM counts
+      RETURNING id, snapshot_sha256
+    )
+    INSERT INTO catalog_import.building_publication_evidence
+      (building_id, bin, import_run_id, rules_version, snapshot_sha256,
+       expected_addresses, expected_identifiers, issues, verified_address_count)
+    SELECT building.id, bin.identifier_value, run.id, 3, run.snapshot_sha256,
+      (
+        SELECT coalesce(jsonb_agg(jsonb_build_object(
+          'boroughCode', address.borough_code, 'houseNumber', address.house_number,
+          'streetName', address.street_name, 'postalCode', address.postal_code,
+          'sourceName', address.source_name, 'sourceRecordId', address.source_record_id,
+          'sourceUpdatedAt', address.source_updated_at
+        ) ORDER BY address.borough_code, address.normalized_house_number,
+          address.normalized_street_name, address.postal_code NULLS LAST, address.id), '[]'::jsonb)
+        FROM public.building_addresses address WHERE address.building_id = building.id
+      ),
+      (
+        SELECT coalesce(jsonb_agg(jsonb_build_object(
+          'identifierType', identifier.identifier_type, 'identifierValue', identifier.identifier_value,
+          'sourceName', identifier.source_name, 'sourceRecordId', identifier.source_record_id,
+          'sourceUpdatedAt', identifier.source_updated_at
+        ) ORDER BY identifier.identifier_type), '[]'::jsonb)
+        FROM public.building_identifiers identifier WHERE identifier.building_id = building.id
+      ),
+      '[]'::jsonb,
+      (SELECT count(*)::int FROM public.building_addresses address WHERE address.building_id = building.id)
+    FROM public.buildings building
+    JOIN public.building_identifiers bin
+      ON bin.building_id = building.id AND bin.identifier_type = 'bin' AND bin.verified_at IS NOT NULL
+    CROSS JOIN run
+    WHERE building.published_at IS NOT NULL
+      AND EXISTS (SELECT 1 FROM public.building_addresses address WHERE address.building_id = building.id)
+    ON CONFLICT (building_id) DO UPDATE SET
+      bin = excluded.bin,
+      import_run_id = excluded.import_run_id,
+      rules_version = excluded.rules_version,
+      snapshot_sha256 = excluded.snapshot_sha256,
+      expected_addresses = excluded.expected_addresses,
+      expected_identifiers = excluded.expected_identifiers,
+      issues = excluded.issues,
+      verified_address_count = excluded.verified_address_count,
+      recorded_at = statement_timestamp()
   `);
 }
 
@@ -120,6 +204,7 @@ async function seedAutocompleteLimitFixtures(database) {
       VALUES ($1, 1, $2, 'Limit Street', '10001', true, 'synthetic-autocomplete', now())
     `, [buildingId, String(9100 + index)]);
   }
+  await attestPublishedFixtures(database);
 }
 
 async function assertSearchScenarios(database) {
@@ -133,10 +218,7 @@ async function assertSearchScenarios(database) {
     kind: "matches",
     matches: [{ bin: "1000001", address: "37-14 28th Avenue, Queens, NY 11103", housing: "unknown" }],
   });
-  assert.deepEqual(await search({ kind: "bin", bin: "3000002" }), {
-    kind: "matches",
-    matches: [{ bin: "3000002", address: "Address not recorded", housing: "unknown" }],
-  });
+  assert.deepEqual(await search({ kind: "bin", bin: "3000002" }), { kind: "empty", matches: [] });
 
   const bySharedBbl = await search({ kind: "bbl", bbl: "1000000001" });
   assert.equal(bySharedBbl.kind, "ambiguous");
@@ -187,7 +269,7 @@ async function assertSearchScenarios(database) {
     address: "1 Main Street' OR '1'='1",
   });
   assert.deepEqual(injection, { kind: "empty", matches: [] });
-  assert.equal((await database.query("SELECT count(*)::int AS count FROM public.buildings")).rows[0].count, 26);
+  assert.equal((await database.query("SELECT count(*)::int AS count FROM public.buildings")).rows[0].count, 25);
 
   assert.deepEqual(await search({ kind: "address", address: "37-12 28th Avenue, Queens", borough: "Brooklyn" }), {
     kind: "invalid",
@@ -270,6 +352,264 @@ async function assertAddressAutocompleteScenarios(database) {
   return statements[0];
 }
 
+async function assertNativeImporterReplay(client) {
+  const snapshots = {
+    building: {
+      datasetId: "5zhs-2jue", revision: "2026-12-01T02:01:36.000Z",
+      releasedAt: "2026-12-01T02:01:36.000Z", sha256: "a".repeat(64),
+    },
+    points: {
+      datasetId: "u9wf-3gbt", revision: "2026-05-17T15:50:08.000Z",
+      releasedAt: "2026-05-17T15:50:08.000Z", sha256: "b".repeat(64),
+    },
+    pad: {
+      datasetId: "bc8t-ecyu", revision: "26c",
+      releasedAt: "2026-11-02T20:30:26.000Z", sha256: "c".repeat(64),
+    },
+  };
+  const counts = { building: 1, points: 1, pad: 1 };
+  const runHash = snapshotFingerprint(snapshots);
+  const buildingId = "00000000-0000-0000-0000-000000000001";
+
+  await client.query(`
+    INSERT INTO catalog_import.source_watermarks
+      (dataset_id, revision, released_at, sha256, record_count)
+    VALUES
+      ('5zhs-2jue', $1, $2, $3, 1),
+      ('u9wf-3gbt', $4, $5, $6, 1),
+      ('bc8t-ecyu', '26c', $7, $8, 1)
+  `, [
+    snapshots.building.revision, snapshots.building.releasedAt, snapshots.building.sha256,
+    snapshots.points.revision, snapshots.points.releasedAt, snapshots.points.sha256,
+    snapshots.pad.releasedAt, snapshots.pad.sha256,
+  ]);
+  await client.query(`
+    INSERT INTO catalog_import.import_runs
+      (scope, snapshot_sha256, rules_version, eligible_bins, processed_bins,
+       inserted_buildings, updated_buildings, unchanged_buildings)
+    VALUES ('full', $1, 3, 1, 1, 0, 0, 1)
+  `, [runHash]);
+
+  const { rows: [bin] } = await client.query(`
+    SELECT identifier_value AS bin, source_record_id AS doitt, source_updated_at AS edited
+    FROM public.building_identifiers
+    WHERE building_id = $1 AND identifier_type = 'bin'
+  `, [buildingId]);
+  const { rows: identifiers } = await client.query(`
+    SELECT identifier_type, identifier_value
+    FROM public.building_identifiers WHERE building_id = $1
+  `, [buildingId]);
+  const bbls = new Map(identifiers.map(row => [row.identifier_type, row.identifier_value]));
+  const { rows: currentAddresses } = await client.query(`
+    SELECT borough_code, house_number, street_name, postal_code, is_primary
+    FROM public.building_addresses WHERE building_id = $1
+  `, [buildingId]);
+  const candidate = {
+    bin: bin.bin,
+    doitt: bin.doitt,
+    base: bbls.get("base_bbl") ?? null,
+    map: bbls.get("mappluto_bbl") ?? null,
+    edited: bin.edited?.toISOString() ?? null,
+    lon: null,
+    lat: null,
+    point: null,
+    qualityIssues: [],
+    addresses: currentAddresses.map(address => ({
+      borough: address.borough_code,
+      house: address.house_number,
+      street: address.street_name,
+      zip: address.postal_code,
+      ordinary: address.is_primary,
+      bblVerified: true,
+    })),
+  };
+  const provenance = {
+    retrievedAt: "2026-12-07T12:00:00.000Z",
+    pointRetrievedAt: "2026-12-07T12:00:00.000Z",
+    padRetrievedAt: "2026-12-07T12:00:00.000Z",
+  };
+  const plan = { scope: "full", eligibleBins: 1, rulesVersion: 3 };
+  const apply = async () => {
+    await client.query("BEGIN");
+    try {
+      await client.query("SET LOCAL ROLE service_role");
+      await client.query(importLockSql);
+      await client.query(setupSql);
+      await client.query("INSERT INTO import_candidates(data) VALUES ($1::jsonb)", [
+        JSON.stringify({ ...candidate, ...provenance }),
+      ]);
+      const result = await finishImport(client, plan, snapshots, counts);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    }
+  };
+
+  const first = await apply();
+  const firstId = (await client.query(
+    "SELECT id::text FROM public.buildings WHERE id = $1",
+    [buildingId],
+  )).rows[0].id;
+  assert.equal(firstId, buildingId, "re-import must preserve an existing building UUID");
+  assert.equal(first.run.processed_bins, 1);
+  const replay = await apply();
+  assert.equal(replay.run.unchanged_buildings, 1, "identical snapshot replay should be unchanged");
+  assert.notEqual(replay.run.id, first.run.id, "each successful replay must record a new import run");
+  assert.equal((await client.query(`
+    SELECT import_run_id::text FROM catalog_import.building_publication_evidence
+    WHERE building_id = $1
+  `, [buildingId])).rows[0].import_run_id, replay.run.id, "replay must refresh evidence to the latest run");
+
+  const { rows: [eligibility] } = await client.query(`
+    SELECT catalog_import.building_is_publishable(building.id) AS publishable,
+      evidence.expected_addresses, evidence.expected_identifiers, evidence.issues,
+      evidence.verified_address_count, run.id::text AS run_id,
+      latest.id::text AS latest_run_id
+    FROM public.buildings building
+    JOIN catalog_import.building_publication_evidence evidence ON evidence.building_id = building.id
+    JOIN catalog_import.import_runs run ON run.id = evidence.import_run_id
+    JOIN LATERAL (
+      SELECT id FROM catalog_import.import_runs
+      WHERE scope = 'full' ORDER BY committed_at DESC, id DESC LIMIT 1
+    ) latest ON true
+    WHERE building.id = $1
+  `, [buildingId]);
+  assert.equal(eligibility.publishable, true, JSON.stringify(eligibility));
+
+  await client.query("SET ROLE renttruth_catalog_reader");
+  assert.equal((await client.query(
+    "SELECT count(*)::int AS count FROM public.buildings WHERE id = $1",
+    [buildingId],
+  )).rows[0].count, 1, "current evidence should keep the synthetic building readable");
+  await client.query("RESET ROLE");
+
+  await client.query(`
+    INSERT INTO catalog_import.import_runs
+      (scope, snapshot_sha256, rules_version, eligible_bins, processed_bins,
+       inserted_buildings, updated_buildings, unchanged_buildings)
+    VALUES ('full', repeat('d', 64), 3, 1, 1, 0, 0, 1)
+  `);
+  await client.query("SET ROLE renttruth_catalog_reader");
+  assert.equal((await client.query(
+    "SELECT count(*)::int AS count FROM public.buildings WHERE id = $1",
+    [buildingId],
+  )).rows[0].count, 0, "a later import run must invalidate evidence not refreshed by that run");
+  await client.query("RESET ROLE");
+  const refreshed = await apply();
+  assert.equal(refreshed.run.unchanged_buildings, 1);
+  assert.equal((await client.query(`
+    SELECT import_run_id::text FROM catalog_import.building_publication_evidence
+    WHERE building_id = $1
+  `, [buildingId])).rows[0].import_run_id, refreshed.run.id);
+
+  await client.query("SET ROLE renttruth_catalog_reader");
+  assert.equal((await client.query(
+    "SELECT count(*)::int AS count FROM public.buildings WHERE id = $1",
+    [buildingId],
+  )).rows[0].count, 1, "re-import should restore visibility with fresh evidence");
+  await client.query("RESET ROLE");
+
+  const { rows: [databaseIdentity] } = await client.query("SELECT current_database() AS database");
+  const applyNativePlan = async (plan, operationId = randomUUID()) => {
+    await client.query("SET ROLE renttruth_catalog_publisher");
+    try {
+      await applyPlan(client, plan, {
+        targetDatabase: plan.targetDatabase,
+        count: plan.count,
+        sha256: plan.sha256,
+      }, operationId);
+      return operationId;
+    } finally {
+      await client.query("RESET ROLE");
+    }
+  };
+  const initialUnpublish = await createPlan(client, "unpublish", databaseIdentity.database, 1);
+  assert.equal(initialUnpublish.count, 1);
+  assert.equal(initialUnpublish.candidates[0].buildingId, buildingId);
+  await applyNativePlan(initialUnpublish);
+  assert.equal((await client.query(
+    "SELECT published_at FROM public.buildings WHERE id = $1",
+    [buildingId],
+  )).rows[0].published_at, null, "native unpublish should update the selected row");
+
+  const publish = await createPlan(client, "publish", databaseIdentity.database, 1);
+  assert.equal(publish.count, 1);
+  const publishOperationId = await applyNativePlan(publish);
+  assert.ok((await client.query(
+    "SELECT published_at FROM public.buildings WHERE id = $1",
+    [buildingId],
+  )).rows[0].published_at);
+  assert.equal((await client.query(
+    "SELECT count(*)::int AS count FROM catalog_import.publication_events WHERE operation_id = $1 AND event_type = 'applied'",
+    [publishOperationId],
+  )).rows[0].count, 1, "native publish must journal atomically");
+  await client.query("SET ROLE anon");
+  assert.equal((await client.query(`
+    SELECT count(*)::int AS count FROM public.catalog_public_building_profiles
+    WHERE bin = '1000001'
+  `)).rows[0].count, 1, "native publication should expose the approved public projection");
+  await client.query("RESET ROLE");
+
+  await client.query(`
+    CREATE FUNCTION public.reject_native_unpublish()
+    RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF OLD.published_at IS NOT NULL AND NEW.published_at IS NULL THEN
+        RAISE EXCEPTION 'synthetic native unpublish failure';
+      END IF;
+      RETURN NEW;
+    END;
+    $$;
+    CREATE TRIGGER reject_native_unpublish
+      BEFORE UPDATE OF published_at ON public.buildings
+      FOR EACH ROW EXECUTE FUNCTION public.reject_native_unpublish();
+  `);
+  const failingPlan = await createPlan(client, "unpublish", databaseIdentity.database, 1);
+  const failedOperationId = randomUUID();
+  await assert.rejects(
+    applyNativePlan(failingPlan, failedOperationId),
+    /synthetic native unpublish failure/,
+  );
+  assert.ok((await client.query(
+    "SELECT published_at FROM public.buildings WHERE id = $1",
+    [buildingId],
+  )).rows[0].published_at, "failed native unpublish must preserve publication state");
+  assert.deepEqual((await client.query(`
+    SELECT event_type FROM catalog_import.publication_events
+    WHERE operation_id = $1 ORDER BY happened_at, event_id
+  `, [failedOperationId])).rows.map(row => row.event_type), ["failed"]);
+  assert.equal((await client.query(`
+    SELECT count(*)::int AS count FROM catalog_import.publication_event_buildings
+    WHERE operation_id = $1
+  `, [failedOperationId])).rows[0].count, 0, "failed native operation must roll back detail rows");
+  await client.query("DROP TRIGGER reject_native_unpublish ON public.buildings; DROP FUNCTION public.reject_native_unpublish()");
+
+  const compensation = await createPlan(
+    client, "unpublish", databaseIdentity.database, 10, publishOperationId,
+  );
+  assert.equal(compensation.count, 1);
+  await applyNativePlan(compensation);
+  assert.equal((await client.query(
+    "SELECT published_at FROM public.buildings WHERE id = $1",
+    [buildingId],
+  )).rows[0].published_at, null);
+  assert.equal((await client.query(`
+    SELECT count(*)::int AS count FROM catalog_import.publication_events
+    WHERE operation_id = (SELECT operation_id FROM catalog_import.publication_events
+      WHERE compensates_operation_id = $1 AND event_type = 'applied')
+      AND event_type = 'applied'
+  `, [publishOperationId])).rows[0].count, 1);
+
+  await client.query("SET ROLE renttruth_catalog_reader");
+  assert.equal((await client.query(
+    "SELECT count(*)::int AS count FROM public.buildings WHERE id = $1",
+    [buildingId],
+  )).rows[0].count, 0, "compensating unpublish should remove the building from reader results");
+  await client.query("RESET ROLE");
+}
+
 async function assertBuildingProfileScenarios(database) {
   let statement;
   const profile = await executeCatalogBuildingProfile(" 1000001 ", (sql, parameters) => {
@@ -277,7 +617,7 @@ async function assertBuildingProfileScenarios(database) {
     return database.query(sql, parameters);
   });
   assert.equal(profile.kind, "building");
-  assert.equal(profile.id, "00000000-0000-0000-0000-000000000001");
+  assert.equal("id" in profile, false);
   assert.equal(profile.bin, "1000001");
   assert.equal(profile.baseBbl, "1000000001");
   assert.equal(profile.mapPlutoBbl, "1000000001");
@@ -288,7 +628,9 @@ async function assertBuildingProfileScenarios(database) {
     "37-14 28th Avenue, Queens, NY 11103",
     "37-12 28th Avenue, Queens, NY 11103",
   ]);
-  assert.deepEqual(profile.addressDetails.map(({ isPrimary }) => isPrimary), [true, false]);
+  assert.equal(profile.primaryAddress, "37-14 28th Avenue, Queens, NY 11103");
+  assert.equal("sourceRecordId" in profile.addressDetails[0], false);
+  assert.equal("retrievedAt" in profile.addressDetails[0], false);
   assert.equal(profile.year, null);
   assert.equal(profile.roofHeight, null);
   assert.equal(profile.registered, null);
@@ -297,10 +639,10 @@ async function assertBuildingProfileScenarios(database) {
     ["NYC BUILDING_P", "https://data.cityofnewyork.us/d/u9wf-3gbt"],
     ["NYC PAD", "https://data.cityofnewyork.us/d/bc8t-ecyu"],
   ]);
-  assert.equal(profile.provenance.length, 6);
-  assert.ok(profile.provenance.some(({ sourceUpdatedAt }) => sourceUpdatedAt === null));
-  assert.ok(profile.provenance.some(({ sourceUpdatedAt }) => typeof sourceUpdatedAt === "string"));
-  assert.ok(profile.provenance.every(({ retrievedAt }) => Number.isFinite(Date.parse(retrievedAt))));
+  assert.equal(profile.sources.length, 3);
+  assert.ok(profile.sources.some(({ updatedAt }) => updatedAt === null));
+  assert.ok(profile.sources.some(({ updatedAt }) => typeof updatedAt === "string"));
+  assert.equal("provenance" in profile, false);
   assert.equal(statement.parameters[0], "1000001");
   assert.equal(statement.sql.includes("1000001"), false);
 
@@ -313,11 +655,7 @@ async function assertBuildingProfileScenarios(database) {
 
   const missingAddress = await executeCatalogBuildingProfile("3000002", (sql, parameters) =>
     database.query(sql, parameters));
-  assert.equal(missingAddress.kind, "building");
-  assert.deepEqual(missingAddress.addresses, []);
-  assert.equal(missingAddress.borough, null);
-  assert.equal(missingAddress.zip, null);
-  assert.deepEqual(missingAddress.sources, []);
+  assert.equal(missingAddress, null);
 
   assert.equal(await executeCatalogBuildingProfile("4000001", (sql, parameters) => database.query(sql, parameters)), null);
   assert.equal(await executeCatalogBuildingProfile("5000001", (sql, parameters) => database.query(sql, parameters)), null);
@@ -510,4 +848,51 @@ test("PostgreSQL 18.6 integration search and profile use only a local disposable
   const profilePlanText = JSON.stringify(profilePlan.rows[0]["QUERY PLAN"]);
   assert.ok(profilePlanText.includes("building_identifiers_bin_unique"), "profile plan should use the verified BIN index");
   assert.ok(profilePlanText.includes("building_addresses_per_building_unique"), "profile plan should use the per-building address index");
+
+  await client.query("RESET ROLE; SET ROLE renttruth_catalog_publisher");
+  const candidatePlan = await client.query(
+    `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${publicationCandidatesSql}`,
+    [null, 500, ["00000000-0000-0000-0000-000000000001"]],
+  );
+  assert.ok(
+    JSON.stringify(candidatePlan.rows[0]["QUERY PLAN"]).includes("buildings_pkey"),
+    "publication batch state lookup should use the building UUID index",
+  );
+  await client.query("RESET ROLE; RESET enable_seqscan");
+  const { rows: [eventCountBefore] } = await client.query(
+    "SELECT count(*)::int AS count FROM catalog_import.publication_events",
+  );
+  await client.query("SET ROLE renttruth_catalog_publisher");
+  await assert.rejects(client.query(`
+    UPDATE public.buildings SET published_at = statement_timestamp()
+    WHERE id = '00000000-0000-0000-0000-000000000001'
+  `), { code: "42501" });
+  await assert.rejects(client.query(`
+    CREATE OR REPLACE FUNCTION catalog_import.building_is_publishable(uuid)
+    RETURNS boolean LANGUAGE sql AS 'SELECT true'
+  `), { code: "42501" });
+  await client.query("RESET ROLE");
+  assert.equal((await client.query(
+    "SELECT count(*)::int AS count FROM catalog_import.publication_events",
+  )).rows[0].count, eventCountBefore.count, "rejected SQL updates must not change the publication journal");
+
+  for (const role of ["anon", "authenticated"]) {
+    await client.query(`SET ROLE ${role}`);
+    await assert.rejects(client.query("SELECT id FROM public.buildings"), { code: "42501" });
+    await assert.rejects(client.query("SELECT * FROM catalog_import.building_publication_evidence"), { code: "42501" });
+    const { rows: publicRows } = await client.query(`
+      SELECT to_jsonb(profile) AS profile
+      FROM public.catalog_public_building_profiles profile
+    `);
+    assert.ok(publicRows.length > 0);
+    const publicKeys = Object.keys(publicRows[0].profile).sort();
+    assert.deepEqual(publicKeys, [
+      "addresses", "base_bbl", "bin", "latitude", "longitude", "mappluto_bbl", "primary_address", "sources",
+    ]);
+    assert.equal(publicRows.some(({ profile }) => profile.bin === "4000001"), false,
+      `${role} must not see an unpublished synthetic building`);
+    await client.query("RESET ROLE");
+  }
+
+  await assertNativeImporterReplay(client);
 });

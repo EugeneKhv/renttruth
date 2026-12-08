@@ -142,7 +142,8 @@ test("dry-run CLI selects 20 unique buildings per borough and records source con
   assert.deepEqual(summary.boroughs.map(borough => borough.bins.length), [20, 20, 20, 20, 20]);
   assert.equal(new Set(summary.boroughs.flatMap(borough => borough.bins)).size, 100);
   assert.equal(summary.boroughs[3].bins[0], "4000002");
-  for (const reason of ["conflicting_bin", "conflicting_bbl", "duplicate_address", "address_range", "conflicting_or_invalid_point"]) {
+  for (const reason of ["conflicting_bin", "conflicting_bbl", "duplicate_address", "address_range",
+    "conflicting_point_identifiers"]) {
     assert.ok(summary.issues.some(issue => issue.reason === reason), reason);
   }
   const records = (await readFile(join(first.report, "..", "candidates.ndjson"), "utf8"))
@@ -261,8 +262,18 @@ test("checks actual data counts from each file before committing staging or open
   }), error => error.stderr.includes("Incomplete building:"));
 });
 
-const migrations = ["20261203000100_create_building_catalog.sql",
-  "20261203000200_create_catalog_import_watermarks.sql", "20261203000300_create_catalog_import_runs.sql"];
+const migrations = [
+  "20261203000100_create_building_catalog.sql",
+  "20261203000200_create_catalog_import_watermarks.sql",
+  "20261203000300_create_catalog_import_runs.sql",
+  "20261207000100_create_catalog_reader_role.sql",
+  "20261207000200_create_building_address_prefix_index.sql",
+  "20261207000300_create_building_address_exact_index.sql",
+  "20261207000400_create_catalog_publication_controls.sql",
+  "20261207000500_enforce_catalog_publication_writes.sql",
+  "20261207000600_create_catalog_publication_plan_snapshots.sql",
+  "20261207000700_harden_catalog_publication_recovery.sql",
+];
 
 async function addMigration(db, name) {
   await db.exec(await readFile(new URL("../supabase/migrations/" + name, import.meta.url), "utf8"));
@@ -300,6 +311,7 @@ test("migrations isolate privileges and catalog rows, watermarks and journal com
   await assert.rejects(guardSnapshots(db, snapshots, counts), /approved source-watermark migration/);
   await addMigration(db, migrations[1]);
   await addMigration(db, migrations[2]);
+  for (const migration of migrations.slice(3)) await addMigration(db, migration);
   const watermarkTable = "catalog_import.source_watermarks";
   const { rows: permissions } = await db.query(`
     SELECT role, has_schema_privilege(role, 'catalog_import', 'USAGE') AS usage,
@@ -329,7 +341,7 @@ test("migrations isolate privileges and catalog rows, watermarks and journal com
     }
   }
   const candidates = [...stage.candidates(["4000002", "4000003"])];
-  const plan = { scope: "full", eligibleBins: 2, rulesVersion: 2 };
+  const plan = { scope: "full", eligibleBins: 2, rulesVersion: 3 };
   async function apply(changes, received, version = snapshots, { fail = false, sourceCounts = counts } = {}) {
     return applyFixture(db, changes, received, version, sourceCounts, plan, fail);
   }
@@ -341,6 +353,11 @@ test("migrations isolate privileges and catalog rows, watermarks and journal com
   assert.equal(first.run.snapshot_sha256, snapshotFingerprint(snapshots));
   assert.deepEqual([first.run.eligible_bins, first.run.processed_bins, first.run.inserted_buildings,
     first.run.updated_buildings, first.run.unchanged_buildings], [2, 2, 2, 0, 0]);
+  assert.deepEqual((await db.query(`
+    SELECT verified_address_count, jsonb_array_length(expected_addresses) AS expected_addresses
+    FROM catalog_import.building_publication_evidence
+    WHERE bin = '4000002'
+  `)).rows, [{ verified_address_count: 1, expected_addresses: 1 }]);
   assert.ok(first.run.committed_at >= first.run.started_at);
   const saved = (await db.query("SELECT * FROM buildings ORDER BY id")).rows;
   const readWatermarks = async () => (await db.query(`SELECT * FROM ${watermarkTable} ORDER BY dataset_id`)).rows;
@@ -424,7 +441,7 @@ test("a newer pilot stays isolated from full imports and the same snapshot can b
   }
   const all = [...stage.candidates(null)];
   const pilot = [...stage.candidates(stage.pilotBins().flatMap(({ bins }) => bins))];
-  const fullPlan = { scope: "full", eligibleBins: stage.eligibleCount(), rulesVersion: 2 };
+  const fullPlan = { scope: "full", eligibleBins: stage.eligibleCount(), rulesVersion: 3 };
   const pilotPlan = { ...fullPlan, scope: "pilot" };
   const newer = structuredClone(snapshots);
   newer.points.releasedAt = newer.points.revision = "2026-05-18T00:00:00.000Z";

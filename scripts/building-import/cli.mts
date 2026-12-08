@@ -36,7 +36,7 @@ async function main() {
     const inputRows = await stage.load(inputs);
     const addressCoverage = values.coverage ? stage.addressCoverage() : null;
     const boroughs = values.all ? null : stage.pilotBins();
-    const plan: ImportPlan = { scope: values.all ? "full" : "pilot", rulesVersion: 2,
+    const plan: ImportPlan = { scope: values.all ? "full" : "pilot", rulesVersion: 3,
       eligibleBins: stage.eligibleCount() };
     const path = join(run, "candidates.ndjson");
     const matched = { buildings: 0, points: 0, addresses: 0, buildingsWithAddresses: 0 };

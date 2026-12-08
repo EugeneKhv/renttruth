@@ -20,6 +20,7 @@ export const prepareSql = `
       (d->>'pointRetrievedAt')::timestamptz point_retrieved,
       (d->>'padRetrievedAt')::timestamptz pad_retrieved,
       d->'addresses' addresses,
+      d->'qualityIssues' quality_issues,
       coalesce(i.building_id, gen_random_uuid()) building_id, i.building_id IS NULL is_new
     FROM (SELECT data d FROM import_candidates) AS candidates
     LEFT JOIN public.building_identifiers i ON i.identifier_type = 'bin' AND i.identifier_value = d->>'bin';
@@ -120,6 +121,51 @@ export async function finishImport(connection: Connection, plan: ImportPlan, sna
   }
   await saveWatermarks(connection, snapshots, counts);
   const run = await recordRun(connection, plan, snapshots);
+  await connection.query(`
+    INSERT INTO catalog_import.building_publication_evidence AS current
+      (building_id, bin, import_run_id, rules_version, snapshot_sha256,
+       expected_addresses, expected_identifiers, issues, verified_address_count)
+    SELECT s.building_id, s.bin, $1, $2, $3,
+      coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+          'boroughCode', a.borough,
+          'houseNumber', a.house,
+          'streetName', a.street,
+          'postalCode', a.zip,
+          'sourceName', 'NYC PAD (bc8t-ecyu)',
+          'sourceRecordId', null,
+          'sourceUpdatedAt', null
+        ) ORDER BY a.borough, lower(a.house), lower(a.street), a.zip NULLS LAST)
+        FROM jsonb_to_recordset(s.addresses)
+          a(borough smallint, house text, street text, zip text, ordinary boolean, bblVerified boolean)
+      ), '[]'::jsonb),
+      coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+          'identifierType', identifier.kind,
+          'identifierValue', identifier.value,
+          'sourceName', 'NYC BUILDING (5zhs-2jue)',
+          'sourceRecordId', s.doitt,
+          'sourceUpdatedAt', s.edited
+        ) ORDER BY identifier.kind)
+        FROM (VALUES ('bin', s.bin), ('base_bbl', s.base), ('mappluto_bbl', s.map))
+          identifier(kind, value)
+        WHERE identifier.value IS NOT NULL
+      ), '[]'::jsonb),
+      coalesce(s.quality_issues, '[]'::jsonb),
+      (SELECT count(*)::int FROM jsonb_to_recordset(s.addresses)
+        a("bblVerified" boolean) WHERE a."bblVerified")
+    FROM import_buildings s
+    ON CONFLICT (building_id) DO UPDATE SET
+      bin = excluded.bin,
+      import_run_id = excluded.import_run_id,
+      rules_version = excluded.rules_version,
+      snapshot_sha256 = excluded.snapshot_sha256,
+      expected_addresses = excluded.expected_addresses,
+      expected_identifiers = excluded.expected_identifiers,
+      issues = excluded.issues,
+      verified_address_count = excluded.verified_address_count,
+      recorded_at = statement_timestamp()
+  `, [run.id, run.rules_version, run.snapshot_sha256]);
   return { totals, run };
 }
 

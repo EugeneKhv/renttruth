@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "import:buildings": "node --disable-warning=ExperimentalWarning scripts/building-import/cli.mts",
+    "catalog:publication": "node --disable-warning=ExperimentalWarning scripts/catalog-publication/cli.mts",
     "test": "node --disable-warning=ExperimentalWarning --test tests/*.test.mjs"
   },
   "dependencies": {

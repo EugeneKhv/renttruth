@@ -11,10 +11,14 @@ type Footprint = {
 };
 export type AddressOrigin = { recordNumber: number; endLine: number; padVersion: string; sha256: string };
 export type Address = {
-  borough: number; house: string; street: string; zip: string | null; ordinary: boolean;
+  borough: number; house: string; street: string; zip: string | null; ordinary: boolean; bblVerified: boolean;
   origins: AddressOrigin[];
 };
-export type Candidate = Footprint & { point: Footprint | null; addresses: Address[] };
+export type Candidate = Footprint & {
+  point: Footprint | null;
+  addresses: Address[];
+  qualityIssues: Array<{ source: string; reason: string; row_number: number | null }>;
+};
 type Issue = { source: string; reason: string; row_number?: number; bin?: string; detail?: object };
 
 function lot(borough: string, block: string, lotNumber: string) {
@@ -149,6 +153,7 @@ export class Staging {
         CREATE INDEX building_doitt ON building(doitt);
         CREATE INDEX points_doitt ON points(doitt);
         CREATE INDEX addresses_bin ON addresses(bin);
+        CREATE INDEX issues_bin_source_reason_row ON issues(bin, source, reason, row_number);
         CREATE INDEX lots_bbl ON lots(bbl);
         CREATE TABLE eligible AS
           SELECT building.* FROM building
@@ -161,7 +166,9 @@ export class Staging {
         CREATE VIEW address_matches AS
           SELECT a.*, e.base, e.map, l.billing,
             (a.bbl IS NULL OR (e.base IS NULL AND e.map IS NULL) OR a.bbl IS e.base OR a.bbl IS e.map
-              OR (e.map IS NOT NULL AND l.billing IS e.map)) accepted
+              OR (e.map IS NOT NULL AND l.billing IS e.map)) accepted,
+            (a.bbl IS NOT NULL AND (a.bbl IS e.base OR a.bbl IS e.map
+              OR (e.map IS NOT NULL AND l.billing IS e.map))) corroborated
           FROM addresses a JOIN eligible e ON e.bin = a.bin LEFT JOIN lot_billing l ON l.bbl = a.bbl;
         INSERT INTO issues
           SELECT 'building', 'conflicting_bin', row_number, bin, json_object('doitt', doitt)
@@ -212,21 +219,40 @@ export class Staging {
       : "SELECT * FROM eligible ORDER BY bin");
     const pointQuery = this.db.prepare("SELECT * FROM points WHERE doitt = ? LIMIT 2");
     const addressQuery = this.db.prepare("SELECT * FROM address_matches WHERE bin = ? ORDER BY row_number");
+    const issueQuery = this.db.prepare(
+      "SELECT source, reason, row_number FROM issues WHERE bin = ? ORDER BY source, reason, row_number",
+    );
     for (const row of query.iterate(...(pilot ?? []))) {
       const building = row as Footprint;
       const { bin, doitt, base, map } = building;
       const points = pointQuery.all(doitt) as Footprint[];
       const candidate = points[0];
-      const point = points.length === 1 && candidate.bin === bin && candidate.lon !== null &&
-        compatible(base, candidate.base) && compatible(map, candidate.map) ? candidate : null;
-      if (!point) this.issue({ source: "points", reason: points.length ? "conflicting_or_invalid_point" : "missing_point",
-        bin, detail: { doitt, pointRows: points.map(point => point.row_number) } });
+      let point: Footprint | null = null;
+      if (!points.length) {
+        this.issue({ source: "points", reason: "missing_point", bin, detail: { doitt } });
+      } else if (points.length > 1) {
+        this.issue({ source: "points", reason: "conflicting_point_records", bin,
+          detail: { doitt, pointRows: points.map(point => point.row_number) } });
+      } else if (candidate.bin !== bin) {
+        this.issue({ source: "points", reason: "point_bin_mismatch", bin,
+          detail: { doitt, pointRow: candidate.row_number } });
+      } else if (!compatible(base, candidate.base) || !compatible(map, candidate.map)) {
+        this.issue({ source: "points", reason: "conflicting_point_identifiers", bin,
+          detail: { doitt, pointRow: candidate.row_number } });
+      } else if (candidate.lon === null || candidate.lat === null) {
+        this.issue({ source: "points", reason: "invalid_point_coordinates", bin,
+          detail: { doitt, pointRow: candidate.row_number } });
+      } else {
+        point = candidate;
+      }
       const addresses = new Map<string, Address>();
       const conflictingZips = new Set<string>();
       for (const row of addressQuery.iterate(bin)) {
-        const { row_number, bbl, billing, borough, house, street, zip, ordinary, accepted, end_line, pad_version, sha256 } =
-          row as Omit<Address, "ordinary" | "origins"> & { ordinary: number; row_number: number; bbl: string | null;
-            billing: string | null; accepted: number; end_line: number; pad_version: string; sha256: string };
+        const { row_number, bbl, billing, borough, house, street, zip, ordinary, accepted, corroborated,
+          end_line, pad_version, sha256 } =
+          row as Omit<Address, "bblVerified" | "ordinary" | "origins"> & { ordinary: number; row_number: number; bbl: string | null;
+            billing: string | null; accepted: number; corroborated: number; end_line: number;
+            pad_version: string; sha256: string };
         if (!accepted) {
           this.issue({ source: "adr", reason: "conflicting_bbl", row_number, bin, detail: { bbl, billing, base, map } });
           continue;
@@ -243,13 +269,15 @@ export class Staging {
           prior.origins.push({ recordNumber: row_number, endLine: end_line, padVersion: pad_version, sha256 });
           prior.zip = conflictingZips.has(key) ? null : prior.zip ?? zip;
           prior.ordinary ||= Boolean(ordinary);
+          prior.bblVerified ||= Boolean(corroborated);
         } else {
           addresses.set(key, { borough, house, street, zip, ordinary: Boolean(ordinary),
+            bblVerified: Boolean(corroborated),
             origins: [{ recordNumber: row_number, endLine: end_line, padVersion: pad_version, sha256 }] });
         }
       }
       if (!addresses.size) this.issue({ source: "adr", reason: "no_matched_address", bin });
-      yield { ...building, point, addresses: [...addresses.values()] };
+      yield { ...building, point, addresses: [...addresses.values()], qualityIssues: issueQuery.all(bin) as Candidate["qualityIssues"] };
     }
   }
 }

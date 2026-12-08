@@ -25,9 +25,15 @@ export default async function BuildingPage({ params }: PageProps<"/buildings/[bi
         </div>
       ) : (
         <>
-          <h1 className="display mt-7 text-4xl tracking-tight sm:text-5xl">{building.addresses[0] ?? "Unknown"}</h1>
-          {building.addresses.length > 1 && (
-            <p className="mt-3 text-sm text-muted">Other recorded addresses: {building.addresses.slice(1).join("; ")}</p>
+          <h1 className="display mt-7 text-4xl tracking-tight sm:text-5xl">
+            {building.primaryAddress ?? `Building BIN ${building.bin}`}
+          </h1>
+          {building.addresses.length > 0 && (
+            <p className="mt-3 text-sm text-muted">
+              {building.primaryAddress ? "Other recorded addresses: " : "Recorded addresses: "}
+              {building.addresses.filter((address) => address !== building.primaryAddress).join("; ") ||
+                (building.primaryAddress ? "" : building.addresses[0])}
+            </p>
           )}
           <section aria-labelledby="building-record" className="mt-8 rounded-2xl border border-line bg-white p-5 sm:p-7">
             <h2 id="building-record" className="display text-2xl">Official building details</h2>
@@ -56,11 +62,13 @@ export default async function BuildingPage({ params }: PageProps<"/buildings/[bi
             <h2 id="sources" className="display text-2xl">Data sources</h2>
             {building.sources.length ? (
               <ul className="mt-3 space-y-2 text-sm text-muted">
-                {building.sources.map(({ label, url, retrievedAt }) => (
+                {building.sources.map(({ label, url, updatedAt }) => (
                   <li key={url}>
                     <a href={url} className="font-semibold text-pine underline underline-offset-4">{label}</a>
-                    {" · Retrieved "}
-                    <time dateTime={retrievedAt}>{retrievedAt.slice(0, 16).replace("T", " ")} UTC</time>
+                    {" · "}
+                    {updatedAt
+                      ? <>Source updated <time dateTime={updatedAt}>{updatedAt.slice(0, 16).replace("T", " ")} UTC</time></>
+                      : "Source update date unavailable"}
                   </li>
                 ))}
               </ul>
