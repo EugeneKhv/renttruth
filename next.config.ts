@@ -3,7 +3,7 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   async headers() {
     return [{
-      source: "/account",
+      source: "/account/:path*",
       headers: [
         { key: "Cache-Control", value: "private, no-store, max-age=0" },
         { key: "Referrer-Policy", value: "no-referrer" },
@@ -13,7 +13,7 @@ const nextConfig: NextConfig = {
   },
   logging: {
     incomingRequests: {
-      ignore: [/^\/(?:api\/auth|account|sign-up|verify-email|sign-in|forgot-password|reset-password)(?:\/|\?|$)/],
+      ignore: [/^\/(?:api\/(?:auth|residency|reviews)|account|sign-up|verify-email|sign-in|forgot-password|reset-password)(?:\/|\?|$)/],
     },
   },
   turbopack: {

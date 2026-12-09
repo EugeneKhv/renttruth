@@ -14,7 +14,7 @@ const action = {
   "reset-password": "Reset password",
 };
 
-export default function AccountForm({ mode }: { mode: Mode }) {
+export default function AccountForm({ mode, reviewBin }: { mode: Mode; reviewBin?: string }) {
   const router = useRouter();
   const resetting = mode === "reset-password";
   const signingIn = mode === "sign-in";
@@ -68,7 +68,7 @@ export default function AccountForm({ mode }: { mode: Mode }) {
         token.current = "";
         window.dispatchEvent(new Event(sessionChangedEvent));
       }
-      if (signingIn) router.push("/");
+      if (signingIn) router.push(reviewBin ? "/account/reviews/" + reviewBin : "/");
     }
   }
 

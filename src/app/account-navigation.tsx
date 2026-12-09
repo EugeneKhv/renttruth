@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { authRequest, sessionChangedEvent } from "./auth-client";
 
@@ -9,7 +9,6 @@ const navLink = "inline-flex min-h-11 items-center font-semibold text-pine hover
 
 export default function AccountNavigation() {
   const pathname = usePathname();
-  const router = useRouter();
   const revision = useRef(0);
   const [signedIn, setSignedIn] = useState(false);
   const [pending, setPending] = useState(false);
@@ -39,9 +38,9 @@ export default function AccountNavigation() {
     revision.current++;
     if (result.ok) {
       setSignedIn(false);
-      if (pathname === "/account") {
-        window.dispatchEvent(new Event(sessionChangedEvent));
-        router.replace("/sign-in");
+      window.dispatchEvent(new Event(sessionChangedEvent));
+      if (pathname === "/account" || pathname.startsWith("/account/")) {
+        window.location.replace("/sign-in");
       }
     }
     else setError(result.message);
