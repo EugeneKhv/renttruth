@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
-import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createEvidenceProcessor, evidenceFormat, encryptEvidence, decryptEvidence, syntheticPng } from "./evidence-integration.mjs";
+import { verifyEvidencePipeline } from "../scripts/evidence/smoke.mjs";
 
 test("evidence encryption authenticates ciphertext and its object ID", () => {
   const id = randomUUID();
@@ -35,16 +34,5 @@ test("Linux evidence sandbox and ClamAV process synthetic PDF, PNG and JPEG", {
 }, async () => {
   const script = fileURLToPath(new URL("../scripts/evidence/sanitize.py", import.meta.url));
   const processEvidence = createEvidenceProcessor(process.env.RENTTRUTH_TEST_EVIDENCE_CLAMD_SOCKET, script);
-  const run = promisify(execFile);
-  for (const format of ["PDF", "PNG", "JPEG"]) {
-    const fixture = await run("/usr/bin/python3", ["-c",
-      "from PIL import Image; import io, sys; b=io.BytesIO(); Image.new('RGB',(32,24),'white').save(b,sys.argv[1],comment=b'SYNTHETIC_METADATA',author='SYNTHETIC_METADATA'); sys.stdout.buffer.write(b.getvalue())",
-      format,
-    ], { encoding: "buffer" });
-    const clean = await processEvidence(fixture.stdout, evidenceFormat(fixture.stdout));
-    assert.equal(clean.mediaType, format === "PDF" ? "application/pdf" : "image/png");
-    assert.equal(clean.contents.includes(Buffer.from("SYNTHETIC_METADATA")), false);
-  }
-  const corrupt = Buffer.from("%PDF-1.7 synthetic invalid document");
-  await assert.rejects(processEvidence(corrupt, evidenceFormat(corrupt)));
+  await verifyEvidencePipeline(processEvidence, evidenceFormat);
 });

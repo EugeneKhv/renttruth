@@ -37,6 +37,14 @@ export async function checkReviewCasework(t, admin, url, password, { beforeRecov
   const { review_id: review, report_token: token } = (await admin.query("SELECT review_id,report_token FROM rt_reviews.revisions WHERE id=$1", [revision])).rows[0];
   const call = (db, name, args) => db.query(`SELECT rt_reviews.${name}(${args.map((_, i) => "$" + (i + 1)).join(",")}) AS result`, args);
   const queue = async (id, name) => (await call(staff, "casework_queue", [id, name, 1])).rows[0].result;
+  async function checkMetric(id, queueName, pendingStatus = null) {
+    const area = queueName === "authority" ? "authority" : "moderation";
+    const { rows } = await staff.query("SELECT * FROM rt_reviews.queue_metrics($1,$2)", [id, area]);
+    const metric = rows.find(row => row.metric === queueName);
+    const visible = (await queue(id, queueName)).filter(item => item.status === pendingStatus);
+    assert.equal(Number(metric.total), visible.length);
+    return metric;
+  }
   const feed = async () => (await call(admin, "public_building_feedback", [syntheticBin, 1])).rows[0].result;
   await assert.rejects(call(writer, "report_feedback", [reporterId, token, false, "privacy"]), { code: "RT011" });
   await call(staff, "moderate", [firstMod, revision, "approved", "policy_checked", true, true]);
@@ -48,6 +56,7 @@ export async function checkReviewCasework(t, admin, url, password, { beforeRecov
   await Promise.all([1, 2, 3].map(() => call(writer, "report_feedback", [reporterId, token, false, "privacy"])));
   assert.ok((await feed()).reviews.some(item => item.reportToken === token));
   const reports = await queue(firstMod, "reports");
+  assert.ok((await checkMetric(firstMod, "reports")).oldest_at instanceof Date);
   assert.equal(reports.length, 1);
   assert.ok(!JSON.stringify(reports).includes(reporterId));
   await assert.rejects(call(staff, "decide_report", [firstMod, reports[0].id, "suspended", "inaccurate"]), { code: "22023" });
@@ -58,6 +67,8 @@ export async function checkReviewCasework(t, admin, url, password, { beforeRecov
   await assert.rejects(call(writer, "submit_appeal", [authorId, review, "Duplicate"]), { code: "RT011" });
   const [pending] = await queue(secondMod, "appeals");
   assert.equal((await queue(firstMod, "appeals")).length, 0);
+  await checkMetric(firstMod, "appeals");
+  await checkMetric(secondMod, "appeals");
   await assert.rejects(call(staff, "decide_appeal", [firstMod, pending.id, "overturned", "policy_checked", true]), { code: "42501" });
   const appeals = await Promise.allSettled([true, true].map(independent => call(staff, "decide_appeal",
     [secondMod, pending.id, "overturned", "policy_checked", independent])));
@@ -69,13 +80,15 @@ export async function checkReviewCasework(t, admin, url, password, { beforeRecov
   await assert.rejects(call(writer, "submit_response", [representativeId, restored.reportToken, "Our official response"]), { code: "42501" });
   await call(writer, "request_authority", [representativeId, syntheticBin, "Synthetic Management Company"]);
   await assert.rejects(queue(firstMod, "authority"), { code: "42501" });
-  const [authorization] = await queue(operatorId, "authority");
+  const authorization = (await queue(operatorId, "authority")).find(item => item.applicant_email === representativeId + "@example.test");
+  assert.ok((await checkMetric(operatorId, "authority", "pending")).oldest_at instanceof Date);
   assert.equal(authorization.status, "pending");
   await assert.rejects(call(staff, "decide_authority", [operatorId, authorization.id, "verified", false]), { code: "RT011" });
   await call(staff, "decide_authority", [operatorId, authorization.id, "verified", true]);
   await call(writer, "submit_response", [representativeId, restored.reportToken, "Our official synthetic response"]);
   assert.equal((await feed()).reviews.find(item => item.reportToken === restored.reportToken).response, null);
   const [response] = await queue(firstMod, "responses");
+  await checkMetric(firstMod, "responses");
   await call(staff, "decide_response", [firstMod, response.id, "approved", "policy_checked"]);
   const published = (await feed()).reviews.find(item => item.reportToken === restored.reportToken).response;
   assert.equal(published.text, "Our official synthetic response");
@@ -151,10 +164,56 @@ export async function checkReviewCasework(t, admin, url, password, { beforeRecov
   assert.ok(!(await queue(secondMod, "reports")).some(item => item.id === pendingReport.id));
   assert.ok(!(await queue(secondMod, "appeals")).some(item => item.id === pending.id));
   assert.ok(!(await queue(secondMod, "responses")).some(item => item.id === beforeRestore.id));
+  await checkMetric(secondMod, "reports");
+  await checkMetric(secondMod, "appeals");
+  await checkMetric(secondMod, "responses");
   await call(staff, "decide_authority", [operatorId, conflict.id, "revoked", false]);
   await assert.rejects(call(staff, "assert_staff_case_scope", [secondMod, review, "review"]), { code: "RT014" });
 
   const secondBuilding = (await admin.query("INSERT INTO public.buildings(source_name,retrieved_at) VALUES ('Synthetic',now()) RETURNING id")).rows[0].id;
+  const relatedAdmin = await actor("admin");
+  const applicant = await actor();
+  const secondBin = "1000098";
+  await admin.query(`INSERT INTO public.building_identifiers(building_id,identifier_type,identifier_value,source_name,retrieved_at,verified_at)
+    VALUES ($1,'bin',$2,'Synthetic',now(),now())`, [secondBuilding, secondBin]);
+  const authority = await admin.query(`INSERT INTO rt_reviews.management_authority(account_id,building_id,organization,status)
+    VALUES ($1,$3,'Synthetic administrator','pending'),($2,$3,'Synthetic related application','pending'),
+           ($2,$4,'Synthetic unrelated application','pending') RETURNING id`, [relatedAdmin, applicant, building, secondBuilding]);
+  const [affiliation, relatedApplication, unrelatedApplication] = authority.rows.map(item => item.id);
+  await admin.query("INSERT INTO rt_reviews.authority_events(authority_id,outcome) VALUES ($1,'pending')", [relatedApplication]);
+  assert.ok((await queue(relatedAdmin, "authority")).some(item => item.id === relatedApplication && item.history.length));
+  const beforeConflict = await checkMetric(relatedAdmin, "authority", "pending");
+  const transaction = await staff.connect();
+  let listingAfterLock;
+  try {
+    await transaction.query("BEGIN");
+    await call(transaction, "decide_authority", [operatorId, affiliation, "verified", true]);
+    listingAfterLock = queue(relatedAdmin, "authority");
+    let waiting = false;
+    for (let attempt = 0; attempt < 80 && !waiting; attempt++) {
+      waiting = (await admin.query(`SELECT FROM pg_stat_activity WHERE datname=current_database()
+        AND wait_event='advisory' AND query LIKE 'SELECT rt_reviews.casework_queue(%'`)).rowCount > 0;
+      if (!waiting) await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.ok(waiting, "The authority queue must wait for a concurrent affiliation update");
+    await transaction.query("COMMIT");
+  } finally {
+    await transaction.query("ROLLBACK");
+    transaction.release();
+  }
+  for (const results of [await listingAfterLock, await queue(relatedAdmin, "authority")]) {
+    assert.ok(!results.some(item => item.id === relatedApplication));
+    assert.ok(results.some(item => item.id === unrelatedApplication));
+  }
+  assert.ok(BigInt((await checkMetric(relatedAdmin, "authority", "pending")).total) < BigInt(beforeConflict.total));
+  await assert.rejects(call(staff, "decide_authority", [relatedAdmin, relatedApplication, "verified", true]), { code: "RT014" });
+  await call(staff, "decide_authority", [operatorId, affiliation, "revoked", false]);
+  await assert.rejects(call(staff, "assert_staff_case_scope", [relatedAdmin, relatedApplication, "authority"]), { code: "RT014" });
+  assert.ok(!(await queue(relatedAdmin, "authority")).some(item => item.id === relatedApplication));
+  await checkMetric(relatedAdmin, "authority", "pending");
+  await call(staff, "decide_authority", [relatedAdmin, unrelatedApplication, "verified", true]);
+  for (const id of [applicant, relatedAdmin]) await admin.query("SELECT rt_access.purge_identity($1)", [id]);
+
   const anotherClaim = (await admin.query("INSERT INTO rt_residency.claims(account_id,building_id,status) VALUES ($1,$2,'verified') RETURNING id",
     [authorId, secondBuilding])).rows[0].id;
   const otherRevision = (await call(writer, "submit_revision", [authorId, anotherClaim, "Synthetic review in another building", scores])).rows[0].result;

@@ -11,6 +11,7 @@ import { validatePostgresTransport } from "./postgres-tls.ts";
 import { safePostgresErrorCode } from "./postgres-error-code.ts";
 import { boundedBody } from "./request-body.ts";
 import type { CaseItem, MyCasework } from "../review-casework.ts";
+import type { QueueMetric } from "./monitoring-types";
 
 const reply = (status: number, message: string, extra?: object) =>
   Response.json({ message, ...extra }, { status, headers: { "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" } });
@@ -55,6 +56,12 @@ export async function loadModerationQueue(sessionId: string, filter: string, pag
   )).rows[0].items;
 }
 
+export async function loadReviewQueueMetrics(sessionId: string, area: "authority" | "moderation") {
+  return (await pool(true).query<QueueMetric>(
+    "SELECT * FROM rt_reviews.queue_metrics($1,$2)", [sessionId, area],
+  )).rows;
+}
+
 function isVersion(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 }
@@ -79,7 +86,7 @@ export async function loadCaseworkQueue(sessionId: string, queue: string, page: 
 const staffCaseOperations = ["decide-report", "decide-appeal", "decide-response", "decide-authority"];
 const caseOperations = ["report-feedback", "appeal", "management-authority", "management-response", ...staffCaseOperations];
 const staffCaseScope: Record<string, string> = {
-  "decide-report": "report", "decide-appeal": "appeal", "decide-response": "response",
+  "decide-report": "report", "decide-appeal": "appeal", "decide-response": "response", "decide-authority": "authority",
 };
 
 async function checkStaffCaseScope(sessionId: string, target: string, kind: string) {

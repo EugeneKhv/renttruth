@@ -8,6 +8,7 @@ import { getAuthLockPool, getAuthPostgresPool } from "./auth-postgres.ts";
 export const accountOperations = new Set([
   "account-details", "end-session", "end-other-sessions", "end-all-sessions", "change-password",
   "totp-setup", "totp-enable", "totp-disable", "staff-reauth", "staff-security-events",
+  "staff-assignment-reauth",
   "delete-account",
 ]);
 

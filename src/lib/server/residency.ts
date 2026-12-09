@@ -7,15 +7,15 @@ import { evidenceMaxBytes } from "./evidence-files.ts";
 import { binId } from "../nyc-search.ts";
 import { boundedBody } from "./request-body.ts";
 import { documents, connections, reasons } from "../residency.ts";
+import { residencyUploadsAllowed } from "./evidence-gate.ts";
+import type { QueueMetric } from "./monitoring-types";
+
+export { residencyUploadsAllowed };
 
 const privateHeaders = { "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" };
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const isId = (value: unknown): value is string => typeof value === "string" && uuid.test(value);
 const includes = (value: unknown, list: object): value is string => typeof value === "string" && Object.hasOwn(list, value);
-
-export function residencyUploadsAllowed() {
-  return process.platform === "linux" && process.env.RENTTRUTH_EVIDENCE_LINUX_ACCEPTED === "1";
-}
 
 let applicant: ReturnType<typeof evidencePool> | undefined;
 let reviewer: ReturnType<typeof evidencePool> | undefined;
@@ -24,6 +24,12 @@ let evidence: ReturnType<typeof createEvidenceService> | undefined;
 function pool(staff: boolean) {
   if (staff) return reviewer ??= evidencePool(process.env.RENTTRUTH_RESIDENCY_REVIEW_DATABASE_URL ?? "");
   return applicant ??= evidencePool(process.env.RENTTRUTH_RESIDENCY_APPLICATION_DATABASE_URL ?? "");
+}
+
+export async function loadMyAssignmentMetrics(sessionId: string) {
+  return (await pool(true).query<QueueMetric>(
+    "SELECT * FROM rt_residency.my_assignment_metrics($1)", [sessionId],
+  )).rows;
 }
 
 function files() {
@@ -39,8 +45,8 @@ function json(status: number, message: string, extra?: object) {
   return Response.json({ message, ...extra }, { status, headers: privateHeaders });
 }
 
-const operations = new Set(["list", "queue", "begin", "upload", "discard", "submit", "appeal", "decide", "download"]);
-const staffOperations = new Set(["queue", "decide", "download"]);
+const operations = new Set(["list", "queue", "begin", "upload", "discard", "submit", "appeal", "decide", "download", "recuse"]);
+const staffOperations = new Set(["queue", "decide", "download", "recuse"]);
 
 // Only the test process can inject a processor or bypass the Linux acceptance gate.
 export async function residencyRequest(request: Request, operation: string, testDependencies?: Dependencies) {
@@ -58,11 +64,16 @@ export async function residencyRequest(request: Request, operation: string, test
     if (staff && (session.policy.role === "user" || session.policy.method !== "totp" || !session.policy.staffAlive)) {
       return json(403, "An assigned staff session is required.");
     }
+    const sessionId = session.session.id;
+    if (staff && !session.policy.permissions.includes("residency.verify")) {
+      if (operation === "download") await recordDownloadDenial(deps, sessionId, "unavailable");
+      return json(403, "Verification permission is required.");
+    }
     if (["upload", "download", "discard"].includes(operation) && !deps.uploadsAllowed()) {
+      if (operation === "download") await recordDownloadDenial(deps, sessionId, "file_operations_disabled");
       return json(503, "Document handling is temporarily unavailable.");
     }
     const db = deps.pool(staff);
-    const sessionId = session.session.id;
     if (operation === "upload") {
       const caseId = request.headers.get("x-residency-case");
       if (!isId(caseId)) return json(400, "Invalid application.");
@@ -105,6 +116,11 @@ export async function residencyRequest(request: Request, operation: string, test
       return await (await deps.files()).download(sessionId, body.documentId) ?? json(404, "Document unavailable.");
     }
     if (!isId(body.caseId)) return json(400, "Invalid application.");
+    if (operation === "recuse") {
+      if (body.reason !== "personal" && body.reason !== "business") return json(400, "Choose a conflict category.");
+      await db.query("SELECT rt_residency.recuse_application($1,$2,$3)", [sessionId, body.caseId, body.reason]);
+      return json(200, "Recusal recorded.");
+    }
     if (operation === "discard") {
       if (!isId(body.documentId)) return json(400, "Invalid document.");
       return await (await deps.files()).discard(sessionId, body.caseId, body.documentId)
@@ -141,6 +157,10 @@ export async function residencyRequest(request: Request, operation: string, test
     }
     return json(503, "Verification is temporarily unavailable.");
   }
+}
+
+async function recordDownloadDenial(deps: Dependencies, sessionId: string, reason: "unavailable" | "file_operations_disabled") {
+  await deps.pool(true).query("SELECT rt_evidence.record_document_denial($1,$2)", [sessionId, reason]);
 }
 
 async function quota(db: ReturnType<typeof evidencePool>, sessionId: string, purpose: string) {

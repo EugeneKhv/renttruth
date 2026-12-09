@@ -47,8 +47,25 @@ export async function checkEvidenceStorage(admin, source, password) {
     const sanitize = async contents => ({ mediaType: "image/png", contents });
     const service = evidenceService(runtime, store, keys, sanitize);
     const maintenance = evidenceMaintenance(worker, store);
+    const auditor = await connect("renttruth_residency_auditor");
+    const expiredEntries = await admin.query(`INSERT INTO rt_access.residency_audit(occurred_at,action,reason,result)
+      SELECT statement_timestamp()-interval '90 days 2 seconds','document','unavailable','denied'
+      FROM generate_series(1,1001) RETURNING id`);
+    const recent = (await admin.query(`INSERT INTO rt_access.residency_audit(occurred_at,action,reason,result)
+      VALUES (statement_timestamp()-interval '90 days'+interval '10 seconds','document','unavailable','denied') RETURNING id`)).rows[0].id;
+    const ids = [...expiredEntries.rows.map(row => row.id), recent];
+    await assert.rejects(auditor.query("SELECT * FROM rt_access.residency_audit"), { code: "42501" });
+    await assert.rejects(runtime.query("SELECT * FROM rt_access.recent_residency_audit"), { code: "42501" });
+    assert.deepEqual((await auditor.query("SELECT id FROM rt_access.recent_residency_audit WHERE id=ANY($1)", [ids])).rows, [{ id: recent }]);
+    await worker.query("SELECT rt_evidence.prune_residency_audit()");
+    assert.deepEqual((await admin.query("SELECT state,pending FROM rt_monitor.observations WHERE component='journal_cleanup'")).rows,
+      [{ state: "warning", pending: "1" }]);
+    assert.deepEqual((await auditor.query("SELECT id FROM rt_access.recent_residency_audit WHERE id=ANY($1)", [ids])).rows, [{ id: recent }]);
     // Earlier browser cases already removed their disposable store when the test closed.
     await maintenance.run();
+    assert.equal((await admin.query("SELECT FROM rt_access.residency_audit WHERE id=ANY($1)", [expiredEntries.rows.map(row => row.id)])).rowCount, 0);
+    assert.deepEqual((await admin.query("SELECT state,pending FROM rt_monitor.observations WHERE component='journal_cleanup'")).rows,
+      [{ state: "healthy", pending: "0" }]);
     const building = randomUUID();
     await admin.query("INSERT INTO public.buildings(id,source_name,retrieved_at) VALUES ($1,'synthetic',now())", [building]);
 
@@ -72,6 +89,7 @@ export async function checkEvidenceStorage(admin, source, password) {
 
     const owner = await actor();
     const checker = await actor("moderator");
+    await admin.query("INSERT INTO rt_access.residency_permissions VALUES ($1,'residency.verify')", [checker]);
     const moderator = await actor("moderator");
     const administrator = await actor("admin");
     const other = await actor();
@@ -138,9 +156,13 @@ export async function checkEvidenceStorage(admin, source, password) {
     assert.equal(await service.download(checker, id), null);
     const failingMaintenance = evidenceMaintenance(worker, { ...store, remove: async () => { throw new Error("Synthetic IO failure"); } });
     assert.ok((await failingMaintenance.run()).deferred >= 3);
+    const observation = (await admin.query("SELECT state,delayed,failed,last_success_at FROM rt_monitor.observations WHERE component='evidence_cleanup'")).rows[0];
+    assert.equal(observation.state, "warning");
+    assert.ok(Number(observation.delayed) >= 3 && Number(observation.failed) >= 3);
     await admin.query("UPDATE rt_evidence.deletion_queue SET next_attempt_at=now()");
     assert.ok((await maintenance.run()).deleted >= 3);
     assert.equal((await maintenance.run()).deleted, 0);
+    assert.equal((await admin.query("SELECT state FROM rt_monitor.observations WHERE component='evidence_cleanup'")).rows[0].state, "healthy");
     await assert.rejects(store.read(id), { code: "ENOENT" });
 
     const second = await openCase(other);
@@ -170,7 +192,13 @@ export async function checkEvidenceStorage(admin, source, password) {
     const recovery = await openCase(moderator);
     const restored = await service.upload(moderator, recovery.id, syntheticPng);
     await service.submit(moderator, recovery.id);
+    const revisionBeforeRecovery = (await admin.query(
+      "SELECT revision FROM rt_residency.assignment_versions WHERE case_id=$1", [recovery.id],
+    )).rows[0].revision;
     await admin.query("SELECT rt_access.replay_recovery('[]',now())");
+    assert.notEqual((await admin.query(
+      "SELECT revision FROM rt_residency.assignment_versions WHERE case_id=$1", [recovery.id],
+    )).rows[0].revision, revisionBeforeRecovery);
     assert.equal((await admin.query("SELECT 1 FROM rt_evidence.documents WHERE id=$1", [restored])).rowCount, 0);
     assert.equal((await maintenance.run()).deleted, 1);
     assert.deepEqual(await Array.fromAsync(store.list()), []);

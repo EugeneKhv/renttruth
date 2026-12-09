@@ -189,9 +189,38 @@ test("PostgreSQL 18.6 auth migration, role isolation and Better Auth integration
 
   await admin.query("CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;");
   const migrations = (await readdir(migrationsDirectory)).filter(name => name.endsWith(".sql")).sort();
+  const legacyReviewer = randomUUID();
+  const legacyApplicant = randomUUID();
+  const legacyCase = randomUUID();
+  let previousRevision;
   for (const migration of migrations) {
+    if (migration === "20261209000200_harden_residency_access.sql") {
+      await admin.query(`INSERT INTO rt_auth."user"(id,name,email,"emailVerified")
+        VALUES ($1,'',$1 || '@example.test',true),($2,'',$2 || '@example.test',true)`, [legacyReviewer, legacyApplicant]);
+      await admin.query(`WITH building AS (
+          INSERT INTO public.buildings(source_name,retrieved_at) VALUES ('synthetic migration fixture',now()) RETURNING id
+        ), claim AS (
+          INSERT INTO rt_residency.claims(account_id,building_id) SELECT $1,id FROM building RETURNING id
+        ), legacy AS (
+          INSERT INTO rt_residency.cases(id,claim_id,kind) SELECT $2,id,'initial' FROM claim RETURNING id
+        ) INSERT INTO rt_access.residency_assignments SELECT id,$3 FROM legacy`, [legacyApplicant, legacyCase, legacyReviewer]);
+    }
+    if (migration === "20261209000700_persist_assignment_versions.sql") {
+      assert.equal((await admin.query("SELECT FROM rt_access.residency_assignments WHERE case_id=$1", [legacyCase])).rowCount, 0);
+      previousRevision = (await admin.query(`INSERT INTO rt_access.residency_assignments(case_id,user_id)
+        VALUES ($1,$2) RETURNING revision`, [legacyCase, legacyReviewer])).rows[0].revision;
+    }
     await admin.query(await readFile(new URL(migration, migrationsDirectory), "utf8"));
   }
+  assert.equal((await admin.query("SELECT revision FROM rt_residency.assignment_versions WHERE case_id=$1", [legacyCase])).rows[0].revision,
+    previousRevision);
+  await admin.query("DELETE FROM rt_access.residency_assignments WHERE case_id=$1", [legacyCase]);
+  assert.notEqual((await admin.query("SELECT revision FROM rt_residency.assignment_versions WHERE case_id=$1", [legacyCase])).rows[0].revision,
+    previousRevision);
+  assert.equal((await admin.query("SELECT FROM rt_access.residency_assignments WHERE case_id=$1", [legacyCase])).rowCount, 0);
+  assert.equal((await admin.query("SELECT FROM rt_access.residency_permissions WHERE user_id=$1", [legacyReviewer])).rowCount, 0);
+  assert.equal((await admin.query("SELECT FROM rt_access.residency_audit WHERE action='unassign' AND case_id=$1", [legacyCase])).rowCount, 1);
+  await admin.query("SELECT rt_access.purge_identity($1),rt_access.purge_identity($2)", [legacyReviewer, legacyApplicant]);
 
   const password = randomBytes(24).toString("hex");
   await admin.query(`
@@ -199,6 +228,12 @@ test("PostgreSQL 18.6 auth migration, role isolation and Better Auth integration
     GRANT renttruth_auth_runtime TO auth_test_login;
     CREATE ROLE catalog_test_login LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${password}';
     GRANT renttruth_catalog_reader TO catalog_test_login;
+    CREATE ROLE session_janitor_test_login LOGIN PASSWORD '${password}';
+    GRANT renttruth_session_janitor TO session_janitor_test_login;
+    CREATE ROLE monitor_probe_test_login LOGIN PASSWORD '${password}';
+    GRANT renttruth_monitor_probe TO monitor_probe_test_login;
+    CREATE ROLE backup_reporter_test_login LOGIN PASSWORD '${password}';
+    GRANT renttruth_backup_reporter TO backup_reporter_test_login;
   `);
   const loginUrl = role => {
     const login = new URL(url);
@@ -430,7 +465,15 @@ test("PostgreSQL 18.6 auth migration, role isolation and Better Auth integration
       SELECT 'retention-' || days, 'retention-' || days, now(), now() - days * interval '1 day', id
       FROM "user" CROSS JOIN (VALUES (8), (5), (-1)) AS age(days) WHERE email = $1
     `, ["confirm@example.test"]);
-    await runtime.query(await readFile(new URL("../scripts/auth/cleanup-sessions.sql", import.meta.url), "utf8"));
+    const janitor = new Client({ connectionString: loginUrl("session_janitor_test_login") });
+    await janitor.connect();
+    try {
+      await assert.rejects(janitor.query('SELECT * FROM rt_auth.session'), { code: "42501" });
+      await janitor.query(await readFile(new URL("../scripts/auth/cleanup-sessions.sql", import.meta.url), "utf8"));
+      assert.equal((await admin.query("SELECT state FROM rt_monitor.observations WHERE component='session_cleanup'")).rows[0].state, "healthy");
+    } finally {
+      await janitor.end();
+    }
     await runtime.query(cleanup);
     const retained = await runtime.query("SELECT id FROM session WHERE id LIKE 'retention-%' ORDER BY id");
     assert.deepEqual(retained.rows.map(row => row.id), ["retention--1", "retention-5"]);
@@ -734,11 +777,18 @@ test("PostgreSQL 18.6 auth migration, role isolation and Better Auth integration
     assert.equal((await publicRequest("staff-reauth", { password, code: await otpCode(staff.key) }, staffCookie)).status, 200);
     const audit = await publicRequest("staff-security-events", {}, staffCookie);
     assert.equal(audit.status, 200);
-    assert.deepEqual(Object.keys((await audit.json()).events[0]).sort(), ["action", "actor_source", "occurred_at"]);
+    assert.match(audit.headers.get("cache-control"), /no-store/);
+    const auditBody = await audit.json();
+    assert.ok(auditBody.remainingMs > 0 && auditBody.remainingMs <= 300_000);
+    assert.deepEqual(Object.keys(auditBody.events[0]).sort(), ["action", "actor_source", "occurred_at"]);
     await admin.query(`UPDATE rt_access.session_assurance a SET reauth_at=now()-interval '6 minutes'
       FROM rt_auth.session s JOIN rt_auth."user" u ON u.id=s."userId"
       WHERE a.session_id=s.id AND u.email=$1`, [staff.address]);
-    assert.equal((await publicRequest("staff-security-events", {}, staffCookie)).status, 403);
+    const expiredAudit = await publicRequest("staff-security-events", {}, staffCookie);
+    assert.equal(expiredAudit.status, 403);
+    const expiredBody = await expiredAudit.json();
+    assert.equal(expiredBody.reauthRequired, true);
+    assert.equal(Object.hasOwn(expiredBody, "events"), false);
     const ttl = await admin.query(`SELECT extract(epoch FROM s."expiresAt"-s."createdAt")::int AS ttl
       FROM rt_auth.session s JOIN rt_auth."user" u ON u.id=s."userId" WHERE u.email=$1`, [staff.address]);
     assert.equal(ttl.rows[0].ttl, 28800);
@@ -954,7 +1004,43 @@ test("PostgreSQL 18.6 auth migration, role isolation and Better Auth integration
   }, async browserTest => {
     await seedResidencyBuilding(admin);
     await admin.query(`CREATE ROLE rating_browser_login LOGIN PASSWORD '${password}';
-      GRANT renttruth_rating_reader TO rating_browser_login`);
+      GRANT renttruth_rating_reader TO rating_browser_login;
+      CREATE ROLE staff_console_browser_login LOGIN PASSWORD '${password}';
+      GRANT renttruth_staff_console TO staff_console_browser_login`);
+    const staffConsole = new Pool({ connectionString: loginUrl("staff_console_browser_login") });
+    browserTest.after(() => staffConsole.end());
+    const probe = new Pool({ connectionString: loginUrl("monitor_probe_test_login") });
+    const backup = new Pool({ connectionString: loginUrl("backup_reporter_test_login") });
+    browserTest.after(() => Promise.all([probe.end(), backup.end()]));
+    await assert.rejects(probe.query("SELECT rt_monitor.record_backup('healthy',now())"), { code: "42501" });
+    await assert.rejects(backup.query("SELECT rt_monitor.record_backup('healthy',null)"), { code: "22023" });
+    await assert.rejects(backup.query("SELECT rt_monitor.record_backup('healthy',now()+interval '1 day')"), { code: "22023" });
+    await browserTest.test("WAL command completion, failures, staleness and immediate disablement", {
+      skip: (await admin.query("SHOW archive_mode")).rows[0].archive_mode === "off"
+        ? "Start the disposable cluster with archive_mode=on and no archive destination" : false,
+    }, async () => checkWalMonitoring(admin, probe, staffConsole));
+    const observe = () => promisify(execFile)(process.execPath, ["scripts/monitoring/observe.mjs", "probe"], {
+      env: { ...process.env, RENTTRUTH_MONITOR_PROBE_DATABASE_URL: loginUrl("monitor_probe_test_login"),
+        DATABASE_URL: loginUrl("catalog_test_login"), RENTTRUTH_EVIDENCE_LINUX_ACCEPTED: "0" },
+    });
+    await observe();
+    const knownSuccess = (await admin.query(`SELECT last_success_at FROM rt_monitor.observations WHERE component='catalog'`)).rows[0].last_success_at;
+    assert.ok(knownSuccess instanceof Date);
+    await admin.query("REVOKE SELECT ON public.catalog_public_building_profiles FROM renttruth_catalog_reader");
+    try {
+      await assert.rejects(observe(), { code: 1 });
+      const result = (await admin.query(`SELECT state,last_success_at FROM rt_monitor.observations WHERE component='catalog'`)).rows[0];
+      assert.equal(result.state, "unavailable");
+      assert.deepEqual(result.last_success_at, knownSuccess);
+    } finally {
+      await admin.query("GRANT SELECT ON public.catalog_public_building_profiles TO renttruth_catalog_reader");
+    }
+    await backup.query("SELECT rt_monitor.record_backup('healthy',now()-interval '3 days')");
+    for (const sql of ["SELECT * FROM rt_access.residency_audit", "SELECT * FROM rt_monitor.observations", "SELECT * FROM rt_residency.claims",
+      "SELECT * FROM rt_evidence.documents", "SELECT rt_residency.pending_assignments()",
+      "SELECT rt_access.operator_residency_permission('synthetic@example.test','residency.assign',true)"]) {
+      await assert.rejects(staffConsole.query(sql), { code: "42501" });
+    }
     const reader = new Pool({ connectionString: loginUrl("rating_browser_login") });
     try {
       for (const table of ["rt_reviews.revisions", "rt_auth.session", "rt_residency.claims", "rt_reviews.moderation_decisions"]) {
@@ -970,7 +1056,13 @@ test("PostgreSQL 18.6 auth migration, role isolation and Better Auth integration
       RENTTRUTH_REVIEW_MODERATION_DATABASE_URL: await moderationTestUrl(admin, url, password, "browser"),
     });
     const residency = await residencyHarness(browserTest, admin, url, password, residencyServices, "browser");
-    await checkBrowser(browserTest, password, changeAccess, residency, admin);
+    setEnvironment(browserTest, {
+      RENTTRUTH_RESIDENCY_REVIEW_DATABASE_URL: loginUrl("residency_browser_1"),
+      RENTTRUTH_STAFF_CONSOLE_DATABASE_URL: loginUrl("staff_console_browser_login"),
+      RENTTRUTH_EVIDENCE_LINUX_ACCEPTED: "0",
+    });
+    await checkBrowser(browserTest, password, changeAccess, residency, admin, staffConsole, () =>
+      pinQuota("account:sign-in:" + quotaHash("registration-email:browser@example.test"), 0));
   });
 
   await t.test("offline replay invalidates restored backup codes and preserves TOTP", async () => {
@@ -1025,7 +1117,63 @@ test("PostgreSQL 18.6 auth migration, role isolation and Better Auth integration
   }
 });
 
-async function checkBrowser(t, password, changeAccess, residency, admin) {
+async function checkWalMonitoring(admin, probe, staffConsole) {
+  const session = randomUUID();
+  const waitFor = async sql => {
+    for (let attempt = 0; attempt < 120; attempt++) {
+      const value = (await admin.query(sql)).rows[0].ready;
+      if (value) return;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    assert.fail("Timed out waiting for the disposable archiver");
+  };
+  const good = process.platform === "win32" ? "cmd.exe /d /c exit 0" : "true";
+  const bad = process.platform === "win32" ? "cmd.exe /d /c exit 1" : "false";
+  async function configure(command) {
+    await admin.query("ALTER SYSTEM SET archive_command TO '" + command + "'");
+    await admin.query("SELECT pg_reload_conf()");
+    await waitFor("SELECT btrim(current_setting('archive_command')) = '" + command + "' AS ready");
+  }
+  const read = async () => (await staffConsole.query("SELECT * FROM rt_monitor.snapshot($1) WHERE component='wal'", [session])).rows[0];
+  assert.equal((await admin.query("SHOW archive_command")).rows[0].archive_command, "");
+  assert.equal((await admin.query("SHOW archive_library")).rows[0].archive_library, "");
+  await admin.query(`INSERT INTO rt_auth."user"(id,name,email,"emailVerified","twoFactorEnabled")
+    VALUES ($1,'',$1 || '@example.test',true,true)`, [session]);
+  try {
+    await admin.query("UPDATE rt_access.principals SET role='admin' WHERE user_id=$1", [session]);
+    await admin.query(`INSERT INTO rt_auth.session(id,token,"userId","expiresAt","updatedAt")
+      VALUES ($1,$1,$1,now()+interval '1 hour',now())`, [session]);
+    await admin.query("INSERT INTO rt_access.session_assurance(session_id,method) VALUES ($1,'totp')", [session]);
+    assert.equal((await read()).state, "not_configured");
+    await configure(good);
+    await admin.query("SELECT pg_switch_wal()");
+    await waitFor("SELECT last_archived_time IS NOT NULL AS ready FROM pg_stat_archiver");
+    await probe.query("SELECT rt_monitor.observe_wal()");
+    const success = await read();
+    assert.equal(success.state, "not_verified");
+    assert.equal(success.wal_configured, true);
+    assert.ok(success.last_success_at instanceof Date);
+    await admin.query("UPDATE rt_monitor.observations SET state='healthy' WHERE component='wal'");
+    await configure("");
+    const disabled = await read();
+    assert.equal(disabled.state, "not_configured");
+    assert.equal(disabled.wal_configured, false);
+    assert.deepEqual(disabled.last_success_at, success.last_success_at);
+
+    await configure(bad);
+    await admin.query("SELECT pg_create_restore_point('synthetic_wal_monitor'), pg_switch_wal()");
+    await waitFor("SELECT last_failed_time > last_archived_time AS ready FROM pg_stat_archiver");
+    await probe.query("SELECT rt_monitor.observe_wal()");
+    assert.equal((await read()).state, "warning");
+    await admin.query("UPDATE rt_monitor.observations SET observed_at=now()-interval '3 hours',last_success_at=null WHERE component='wal'");
+    assert.equal((await read()).state, "stale");
+  } finally {
+    await configure("");
+    await admin.query("SELECT rt_access.purge_identity($1)", [session]);
+  }
+}
+
+async function checkBrowser(t, password, changeAccess, residency, admin, staffConsole, resetBrowserSignInQuota) {
   const next = (await import("next")).default;
   const app = next({ dev: false, hostname: "127.0.0.1", quiet: true });
   await app.prepare();
@@ -1058,7 +1206,7 @@ async function checkBrowser(t, password, changeAccess, residency, admin) {
   }, async (request, response) => {
     try {
       requestUrls.push(request.url);
-      if (request.method === "POST" && /^\/api\/residency\/[a-z]+$/.test(request.url)) {
+      if (request.method === "POST" && /^\/api\/residency\/(?:list|begin|upload|discard|submit|appeal)$/.test(request.url)) {
         const result = await residencyRequest(new Request(origin + request.url, {
           method: "POST", headers: request.headers, body: request, duplex: "half",
         }), request.url.split("/").at(-1), residency);
@@ -1102,6 +1250,20 @@ async function checkBrowser(t, password, changeAccess, residency, admin) {
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 375, height: 800 } });
   const page = await context.newPage();
   page.setDefaultTimeout(20000);
+  const adminSections = ["review-moderation", "complaints", "appeals", "management-replies", "residency-verification", "representatives"];
+  async function expectStaffRoute(path, status) {
+    const response = await page.request.get(origin + path);
+    assert.equal(response.status(), status, path);
+    assert.match(response.headers()["cache-control"], /no-store/, path);
+    assert.equal(response.headers()["referrer-policy"], "no-referrer", path);
+  }
+  async function expectAdminDenied() {
+    for (const path of ["/admin", "/admin/security-audit", "/admin/staff", "/admin/residency-assignments", "/admin/system-health",
+      ...adminSections.map(section => "/admin/" + section)]) {
+      await expectStaffRoute(path, 404);
+    }
+  }
+  await expectAdminDenied();
   await page.goto(origin + "/buildings/" + syntheticBin);
   await page.getByRole("link", { name: "Write a review" }).click();
   await page.getByRole("link", { name: "Create an account" }).waitFor();
@@ -1289,6 +1451,7 @@ async function checkBrowser(t, password, changeAccess, residency, admin) {
   assert.deepEqual(await context.cookies(), []);
   assert.equal((await other.request.get(origin + "/account", { maxRedirects: 0 })).status(), 307);
   await signIn(changedPassword);
+  await expectAdminDenied();
   await page.getByRole("link", { name: "My Account" }).click();
   await page.getByRole("heading", { name: "Two-factor authentication" }).waitFor();
   await page.getByLabel("Password", { exact: true }).fill(changedPassword);
@@ -1308,9 +1471,40 @@ async function checkBrowser(t, password, changeAccess, residency, admin) {
   await page.getByLabel("Authenticator code").fill(await otpCode(key));
   assert.equal(await page.getByRole("button", { name: "Use a recovery code" }).count(), 0);
   assert.equal((await page.request.get(origin + "/account", { maxRedirects: 0 })).status(), 307);
+  await expectStaffRoute("/admin", 404);
   await page.getByRole("button", { name: "Verify code" }).click();
   await page.getByRole("link", { name: "My Account" }).click();
   await page.getByText(/An authenticator app is required for staff accounts/).waitFor();
+  await page.getByRole("link", { name: "Administration", exact: true }).click();
+  await page.getByRole("heading", { name: "Dashboard" }).waitFor();
+  await page.getByText("Moderator", { exact: true }).waitFor();
+  await page.getByRole("link", { name: "Reviews awaiting moderation", exact: true }).waitFor();
+  assert.equal(await page.getByText("Pending representative requests", { exact: true }).count(), 0);
+  await expectStaffRoute("/admin/system-health", 404);
+  const staffNav = page.getByRole("navigation", { name: "Administration" });
+  assert.deepEqual(await staffNav.getByRole("link").allTextContents(),
+    ["Dashboard", "Review moderation", "Complaints", "Appeals", "Management replies"]);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  assert.ok((await staffNav.boundingBox()).x < (await page.getByRole("main").boundingBox()).x);
+  await page.setViewportSize({ width: 375, height: 800 });
+  for (const [section, title] of [["complaints", "Complaints"], ["appeals", "Appeals"], ["management-replies", "Management replies"]]) {
+    await expectStaffRoute("/admin/" + section, 200);
+    await staffNav.getByRole("link", { name: title, exact: true }).click();
+    await page.getByRole("heading", { name: title, exact: true }).waitFor();
+    assert.equal(await staffNav.getByRole("link", { name: title, exact: true }).getAttribute("aria-current"), "page");
+  }
+  await expectStaffRoute("/admin/representatives", 404);
+  await expectStaffRoute("/admin/security-audit", 404);
+  await expectStaffRoute("/admin/staff", 404);
+  await expectStaffRoute("/admin/residency-assignments", 404);
+  await expectStaffRoute("/admin/residency-verification", 404);
+  await expectStaffRoute("/account/verification-review", 404);
+  await residency.grant("browser@example.test");
+  await page.reload();
+  await staffNav.getByRole("link", { name: "Residency verification" }).click();
+  await page.getByText("No assigned checks.").waitFor();
+  await page.goto(origin + "/account");
   await page.getByRole("link", { name: "Assigned verifications" }).click();
   await page.getByText("No assigned checks.").waitFor();
   const syntheticApplicant = randomUUID();
@@ -1320,17 +1514,44 @@ async function checkBrowser(t, password, changeAccess, residency, admin) {
   const reviewerCase = (await residency.pool(false).query(`
     SELECT rt_residency.begin_application($1,$2,'current',NULL,'lease','independent_record') AS id
   `, [syntheticApplicant, syntheticBin])).rows[0].id;
-  await (await residency.files()).upload(syntheticApplicant, reviewerCase, syntheticPng);
+  const evidenceId = await (await residency.files()).upload(syntheticApplicant, reviewerCase, syntheticPng);
   await residency.pool(false).query("SELECT rt_residency.submit_application($1,$2)", [syntheticApplicant, reviewerCase]);
   const reviewerId = (await admin.query('SELECT id FROM rt_auth."user" WHERE email=$1', ["browser@example.test"])).rows[0].id;
   await residency.assign(reviewerCase, reviewerId);
   await page.reload();
   await page.getByRole("heading", { name: "Under review" }).waitFor();
+  await expectStaffRoute("/admin/residency-verification", 200);
+  await page.goto(origin + "/admin/residency-verification");
+  await page.getByRole("heading", { name: "Under review" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Download document 1" }).isDisabled(), true);
+  const blockedDownload = await page.request.post(origin + "/api/residency/download", {
+    headers: { Origin: origin }, data: { documentId: evidenceId },
+  });
+  assert.equal(blockedDownload.status(), 503);
+  assert.match(blockedDownload.headers()["cache-control"], /no-store/);
   await page.getByLabel("Decision").selectOption("needs_more");
   await page.getByLabel("Reason").selectOption("identity_link");
   await page.getByRole("button", { name: "Record decision" }).click();
   await page.getByRole("heading", { name: "More evidence requested" }).waitFor();
+  await page.goto(origin + "/account/verification-review");
+  await page.getByRole("heading", { name: "More evidence requested" }).waitFor();
+  await page.getByText("Recuse from this case", { exact: true }).click();
+  await page.getByLabel("Conflict category").selectOption("personal");
+  await page.getByRole("button", { name: "Confirm recusal" }).click();
+  await page.getByText("No assigned checks.").waitFor();
+  await page.goto(origin + "/admin/residency-verification");
+  await page.getByText("No assigned checks.").waitFor();
+  await assert.rejects(residency.assign(reviewerCase, reviewerId), { code: "42501" });
   await admin.query("SELECT rt_access.purge_identity($1)", [syntheticApplicant]);
+  await checkBrowserAssignments({ page, admin, residency, staffConsole, reviewerId, password: changedPassword, key });
+  await residency.grant("browser@example.test", "residency.verify", false);
+  await expectStaffRoute("/admin/residency-assignments", 200);
+  await expectStaffRoute("/admin/residency-verification", 404);
+  assert.equal((await page.request.post(origin + "/api/residency/download", {
+    headers: { Origin: origin }, data: { documentId: evidenceId },
+  })).status(), 403);
+  await residency.grant("browser@example.test", "residency.assign", false);
+  await expectStaffRoute("/admin/residency-assignments", 404);
   const reviewAuthor = randomUUID();
   const privateEmail = reviewAuthor + "@example.test";
   const moderationText = "Synthetic review for an assigned browser moderator.";
@@ -1345,6 +1566,9 @@ async function checkBrowser(t, password, changeAccess, residency, admin) {
   await page.goto(origin + "/account/review-moderation");
   const reviewCard = page.getByRole("article").filter({ hasText: moderationText });
   await reviewCard.waitFor();
+  await expectStaffRoute("/admin/review-moderation", 200);
+  await page.goto(origin + "/admin/review-moderation");
+  await reviewCard.waitFor();
   const moderationHtml = await (await page.request.get(page.url())).text();
   assert.ok(!moderationHtml.includes(privateEmail));
   assert.ok(!moderationHtml.includes("Synthetic Hidden Review Author"));
@@ -1357,6 +1581,8 @@ async function checkBrowser(t, password, changeAccess, residency, admin) {
   await page.getByRole("link", { name: "Decided", exact: true }).click();
   await reviewCard.getByRole("button", { name: "View decision history" }).click();
   await reviewCard.getByText(/Remove details that could identify/).waitFor();
+  await page.goto(origin + "/account/review-moderation?filter=decided");
+  await reviewCard.waitFor();
   const reportableText = "Synthetic published review for a browser complaint.";
   const reportable = (await admin.query("SELECT rt_reviews.submit_revision($1,$2,$3,$4::smallint[]) AS id",
     [reviewAuthor, claim, reportableText, Array(16).fill(null)])).rows[0].id;
@@ -1379,7 +1605,157 @@ async function checkBrowser(t, password, changeAccess, residency, admin) {
   await page.goto(origin + "/account/review-cases");
   await page.getByRole("heading", { name: "Review cases" }).waitFor();
   assert.equal(await page.getByText(reportableText, { exact: true }).count(), 0);
+  await page.goto(origin + "/admin/complaints");
+  assert.equal(await page.getByText(reportableText, { exact: true }).count(), 0);
   await admin.query("SELECT rt_access.purge_identity($1)", [reviewAuthor]);
+  await residency.grant("browser@example.test", "residency.verify", false);
+  await expectStaffRoute("/admin", 200);
+  await expectStaffRoute("/admin/residency-verification", 404);
+  await expectStaffRoute("/account/verification-review", 404);
+  await changeAccess("set-role", "browser@example.test", "admin");
+  await expectStaffRoute("/admin", 404);
+  // Start the role-switch checks with a fresh budget for this synthetic account.
+  await resetBrowserSignInQuota();
+  async function staffSignIn() {
+    const first = await context.request.post(origin + "/api/auth/sign-in", {
+      headers: { Origin: origin }, data: { email: "browser@example.test", password: changedPassword },
+    });
+    assert.equal(first.status(), 202);
+    const second = await context.request.post(origin + "/api/auth/sign-in-totp", {
+      headers: { Origin: origin }, data: { code: await otpCode(key) },
+    });
+    assert.equal(second.status(), 200);
+  }
+  await staffSignIn();
+  await page.goto(origin + "/admin");
+  await page.getByText("Administrator", { exact: true }).waitFor();
+  assert.deepEqual(await staffNav.getByRole("link").allTextContents(),
+    ["Dashboard", "Representatives", "Security audit", "Staff & permissions", "System health"]);
+  await page.getByRole("link", { name: "Pending representative requests", exact: true }).waitFor();
+  assert.equal(await page.getByText("Reviews awaiting moderation", { exact: true }).count(), 0);
+  await staffNav.getByRole("link", { name: "System health", exact: true }).click();
+  await page.getByRole("heading", { name: "System health", exact: true }).waitFor();
+  const health = (name, state) => page.getByRole("listitem").filter({
+    has: page.getByRole("heading", { name, exact: true }),
+  }).getByText(state, { exact: true }).and(page.locator("span")).waitFor();
+  await health("PostgreSQL", "Healthy");
+  await health("Building catalog", "Unavailable");
+  await health("Mail transport", "Not configured");
+  await health("Document processing", "Not verified");
+  await health("Evidence cleanup", "Not verified");
+  await health("Database backup", "Stale");
+  await health("WAL archiving", "Not configured");
+  await expectStaffRoute("/admin/system-health", 200);
+  const housekeeping = await page.request.get(origin + "/admin/system-health");
+  assert.ok(!(await housekeeping.text()).includes(changedPassword));
+  await admin.query("DELETE FROM rt_access.role_permissions WHERE role='admin' AND permission='system.health.read'");
+  try {
+    await expectStaffRoute("/admin/system-health", 404);
+    await expectStaffRoute("/admin", 200);
+  } finally {
+    await admin.query("INSERT INTO rt_access.role_permissions VALUES ('admin','system.health.read')");
+  }
+  await expectStaffRoute("/admin/residency-assignments", 404);
+  await staffNav.getByRole("link", { name: "Staff & permissions", exact: true }).click();
+  await page.getByRole("heading", { name: "browser@example.test", exact: true }).waitFor();
+  await page.getByLabel("Role", { exact: true }).selectOption("admin");
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await page.waitForURL(url => url.searchParams.get("role") === "admin");
+  await page.getByRole("heading", { name: "browser@example.test", exact: true }).waitFor();
+  assert.equal(await page.getByRole("listitem").getByText("Moderator", { exact: true }).count(), 0);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  for (const section of adminSections.slice(0, 4)) await expectStaffRoute("/admin/" + section, 404);
+  await expectStaffRoute("/account/review-moderation", 404);
+  await staffNav.getByRole("link", { name: "Representatives" }).click();
+  await page.getByRole("heading", { name: "Representatives" }).waitFor();
+  await expectStaffRoute("/admin/representatives", 200);
+  await page.goto(origin + "/account/review-cases?queue=authority");
+  await page.getByRole("link", { name: "Management authority", exact: true }).waitFor();
+  const authorityBuilding = await seedResidencyBuilding(admin);
+  const authorityApplicant = randomUUID();
+  const browserStaffId = (await admin.query('SELECT id FROM rt_auth."user" WHERE email=$1', ["browser@example.test"])).rows[0].id;
+  await admin.query(`INSERT INTO rt_auth."user"(id,name,email,"emailVerified")
+    VALUES ($1,'',$1 || '@example.test',true)`, [authorityApplicant]);
+  const blockedAuthority = (await admin.query(`INSERT INTO rt_reviews.management_authority(account_id,building_id,organization,status)
+    VALUES ($1,$2,'Synthetic hidden authority application','pending') RETURNING id`, [authorityApplicant, authorityBuilding])).rows[0].id;
+  try {
+    assert.match(await (await page.request.get(origin + "/admin/representatives")).text(), /Synthetic hidden authority application/);
+    await admin.query("INSERT INTO rt_reviews.staff_building_conflicts VALUES ($1,$2)", [browserStaffId, authorityBuilding]);
+    for (const path of ["/admin/representatives", "/account/review-cases?queue=authority"]) {
+      const listing = await page.request.get(origin + path);
+      assert.equal(listing.status(), 200);
+      assert.doesNotMatch(await listing.text(), /Synthetic hidden authority application/);
+    }
+    const decision = await page.request.post(origin + "/api/reviews/decide-authority", {
+      headers: { Origin: origin }, data: { target: blockedAuthority, result: "verified", checked: "on" },
+    });
+    assert.equal(decision.status(), 403);
+  } finally {
+    await admin.query("DELETE FROM rt_reviews.staff_building_conflicts WHERE account_id=$1 AND building_id=$2", [browserStaffId, authorityBuilding]);
+    await admin.query("SELECT rt_access.purge_identity($1)", [authorityApplicant]);
+  }
+  await expectStaffRoute("/admin/residency-verification", 404);
+  await expectStaffRoute("/account/verification-review", 404);
+  await page.goto(origin + "/admin");
+  await staffNav.getByRole("link", { name: "Security audit", exact: true }).click();
+  const auditPath = origin + "/api/auth/staff-security-events";
+  const auditTable = page.getByRole("table", { name: "Recent security events" });
+  const auditRead = () => page.request.post(auditPath, { headers: { Origin: origin }, data: {} });
+  await page.getByRole("heading", { name: "Security audit" }).waitFor();
+  await expectStaffRoute("/admin/security-audit", 200);
+  assert.equal(await auditTable.count(), 0);
+  const locked = await auditRead();
+  assert.equal(locked.status(), 403);
+  assert.equal(Object.hasOwn(await locked.json(), "events"), false);
+  const privateMarker = "synthetic-audit-target-" + randomUUID();
+  await admin.query(`INSERT INTO rt_access.security_events (actor_source, actor_login, target_user_id, action)
+    VALUES ('operator', 'synthetic_audit_operator', $1, 'block')`, [privateMarker]);
+  async function confirmAudit() {
+    await page.getByLabel("Password", { exact: true }).fill(changedPassword);
+    await page.getByLabel("Authenticator code", { exact: true }).fill(await otpCode(key));
+    await page.getByRole("button", { name: "Confirm and view events" }).click();
+    await auditTable.waitFor();
+  }
+  await confirmAudit();
+  await auditTable.getByText("Staff identity confirmed").first().waitFor();
+  await auditTable.getByText("Account blocked", { exact: true }).first().waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  const auditJson = await auditRead();
+  assert.equal(auditJson.status(), 200);
+  assert.match(auditJson.headers()["cache-control"], /no-store/);
+  for (const response of [auditJson, await page.request.get(page.url()), await page.request.get(origin)]) {
+    const payload = await response.text();
+    assert.ok(!payload.includes(privateMarker) && !payload.includes("synthetic_audit_operator"));
+    assert.ok(!payload.includes(changedPassword));
+    if (response !== auditJson) assert.ok(!payload.includes("Staff identity confirmed"));
+  }
+  await admin.query(`UPDATE rt_access.session_assurance a SET reauth_at=now()-interval '4 minutes 55 seconds'
+    FROM rt_auth.session s JOIN rt_auth."user" u ON u.id=s."userId"
+    WHERE a.session_id=s.id AND u.email=$1`, ["browser@example.test"]);
+  await page.reload();
+  await page.getByRole("button", { name: "View recent events" }).click();
+  await auditTable.waitFor();
+  await page.getByText("Your five-minute access window has expired.").waitFor({ timeout: 10000 });
+  assert.equal(await auditTable.count(), 0);
+  assert.equal((await auditRead()).status(), 403);
+  await confirmAudit();
+  await admin.query("DELETE FROM rt_access.role_permissions WHERE role='admin' AND permission='security.audit.read'");
+  try {
+    const removed = await auditRead();
+    assert.equal(removed.status(), 403);
+    assert.equal(Object.hasOwn(await removed.json(), "events"), false);
+    await expectStaffRoute("/admin/security-audit", 404);
+    await expectStaffRoute("/admin", 200);
+    await page.getByText("Security audit access is no longer available for this session.").waitFor({ timeout: 15000 });
+    assert.equal(await auditTable.count(), 0);
+  } finally {
+    await admin.query("INSERT INTO rt_access.role_permissions VALUES ('admin','security.audit.read')");
+  }
+  await page.getByRole("button", { name: "Sign Out", exact: true }).click();
+  await page.waitForURL(origin + "/sign-in");
+  await expectAdminDenied();
+  await changeAccess("set-role", "browser@example.test", "moderator");
+  await staffSignIn();
   await page.goto(origin + "/account");
   const deletion = page.getByRole("region", { name: "Delete Account" });
   await deletion.getByText(/You cannot undo it/).waitFor();
@@ -1394,4 +1770,120 @@ async function checkBrowser(t, password, changeAccess, residency, admin) {
   await t.test("public building feedback is private, fresh, pageable and load tested", async publicTest => {
     await checkPublicBuildingFeedback(publicTest, admin, page, origin);
   });
+}
+
+async function checkBrowserAssignments({ page, admin, residency, staffConsole, reviewerId, password, key }) {
+  const candidates = ["one", "two", "conflict"].map(name => ({ id: randomUUID(), email: "assignment-" + name + "@example.test" }));
+  const [first, second, conflicted] = candidates;
+  for (const person of candidates) {
+    await admin.query(`INSERT INTO rt_auth."user"(id,name,email,"emailVerified","twoFactorEnabled")
+      VALUES ($1,'',$2,true,true)`, [person.id, person.email]);
+    await admin.query("UPDATE rt_access.principals SET role='moderator' WHERE user_id=$1", [person.id]);
+    await residency.grant(person.email);
+  }
+  const building = await seedResidencyBuilding(admin);
+  await admin.query("INSERT INTO rt_reviews.staff_building_conflicts VALUES ($1,$2)", [conflicted.id, building]);
+  const applicant = randomUUID();
+  await admin.query(`INSERT INTO rt_auth."user"(id,name,email,"emailVerified") VALUES ($1,'',$1 || '@example.test',true)`, [applicant]);
+  await admin.query(`INSERT INTO rt_auth.session(id,token,"userId","expiresAt","updatedAt")
+    VALUES ($1,$1,$1,now()+interval '1 hour',now())`, [applicant]);
+  const caseId = (await residency.pool(false).query(`
+    SELECT rt_residency.begin_application($1,$2,'current',NULL,'lease','independent_record') AS id
+  `, [applicant, syntheticBin])).rows[0].id;
+  const documentId = await (await residency.files()).upload(applicant, caseId, syntheticPng);
+  await residency.pool(false).query("SELECT rt_residency.submit_application($1,$2)", [applicant, caseId]);
+  const session = (await admin.query('SELECT id FROM rt_auth.session WHERE "userId"=$1', [reviewerId])).rows[0].id;
+  await assert.rejects(staffConsole.query("SELECT * FROM rt_residency.assignment_queue($1,'unassigned','any','any',1)", [session]),
+    { code: "42501" });
+  await residency.grant("browser@example.test", "residency.assign");
+  const route = origin + "/admin/residency-assignments";
+  const api = origin + "/api/residency/assignment";
+  const post = (reviewer, revision) => page.request.post(api, {
+    headers: { Origin: origin }, data: { caseId, reviewer, revision, reason: "workload" },
+  });
+  const metrics = (await staffConsole.query("SELECT * FROM rt_residency.distribution_metrics($1)", [session])).rows;
+  const visible = (await staffConsole.query("SELECT * FROM rt_residency.assignment_queue($1,'unassigned','any','any',1)", [session])).rows;
+  const originallyFree = visible.find(item => item.case_id === caseId);
+  assert.equal(originallyFree.assigned, false);
+  assert.ok(originallyFree.revision);
+  const readVersion = async id => (await admin.query(
+    "SELECT revision FROM rt_residency.assignment_versions WHERE case_id=$1", [id],
+  )).rows[0].revision;
+  assert.equal(Number(metrics.find(item => item.metric === "unassigned").total), visible.length);
+  await page.goto(origin + "/admin");
+  await page.getByRole("link", { name: "Unassigned residency cases", exact: true }).waitFor();
+  await admin.query("REVOKE EXECUTE ON FUNCTION rt_reviews.queue_metrics(text,text) FROM renttruth_review_moderator");
+  try {
+    await page.reload();
+    await page.getByText("Some queue metrics are temporarily unavailable.", { exact: true }).waitFor();
+    await page.getByRole("link", { name: "Unassigned residency cases", exact: true }).waitFor();
+  } finally {
+    await admin.query("GRANT EXECUTE ON FUNCTION rt_reviews.queue_metrics(text,text) TO renttruth_review_moderator");
+  }
+  const sqlChange = "SELECT rt_residency.change_web_assignment($1,$2,$3,$4,'workload')";
+  assert.equal((await post(first.id, originallyFree.revision)).status(), 403);
+  await assert.rejects(staffConsole.query(sqlChange, [session, caseId, first.id, null]), { code: "RT016" });
+  await assert.rejects(staffConsole.query("SELECT * FROM rt_access.staff_directory($1,'any','any',1)", [session]), { code: "42501" });
+  const queue = await page.goto(route);
+  assert.equal(queue.status(), 200);
+  assert.match(queue.headers()["cache-control"], /no-store/);
+  const html = await queue.text();
+  for (const value of [applicant, documentId, conflicted.email]) assert.ok(!html.includes(value));
+  const row = page.getByRole("article").filter({ hasText: "Case " + caseId.slice(0, 8) });
+  await row.getByRole("heading", { name: "999 Synthetic Example Way", exact: true }).waitFor();
+  await row.getByText(/BIN 1000099/).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.equal(await row.locator("option").filter({ hasText: /browser@example.test|assignment-conflict@example.test/ }).count(), 0);
+  assert.equal(await row.getByRole("button", { name: "Review change", exact: true }).isDisabled(), true);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByLabel("Authenticator code", { exact: true }).fill(await otpCode(key));
+  await page.getByRole("button", { name: "Confirm identity", exact: true }).click();
+  await page.getByText("Identity confirmed.", { exact: true }).waitFor();
+  assert.equal((await post(reviewerId, originallyFree.revision)).status(), 403);
+  assert.equal((await post(conflicted.id, originallyFree.revision)).status(), 403);
+
+  async function submitChange(value, message) {
+    await row.getByLabel("Assignment change").selectOption(value);
+    await row.getByLabel("Reason", { exact: true }).selectOption("workload");
+    await row.getByRole("button", { name: "Review change", exact: true }).click();
+    await page.getByRole("button", { name: "Confirm change", exact: true }).click();
+    await page.getByText(message, { exact: true }).waitFor();
+  }
+  await submitChange(first.id, "Reviewer assigned.");
+  await page.getByRole("link", { name: "Assigned", exact: true }).click();
+  await row.getByText("Reviewer: " + first.email).waitFor();
+  const before = await readVersion(caseId);
+  await submitChange(second.id, "Reviewer reassigned.");
+  await row.getByText("Reviewer: " + second.email).waitFor();
+  assert.equal((await post(null, before)).status(), 409);
+  await submitChange(":remove", "Assignment removed.");
+  await row.waitFor({ state: "detached" });
+  const freeAgain = await readVersion(caseId);
+  assert.notEqual(freeAgain, originallyFree.revision);
+  const stale = await post(first.id, originallyFree.revision);
+  assert.equal(stale.status(), 409);
+  assert.match((await stale.json()).message, /Refresh the queue/);
+  assert.equal((await post(first.id, null)).status(), 400);
+  await page.getByRole("link", { name: "History", exact: true }).click();
+  await page.getByRole("heading", { name: "Reviewer recused", exact: true }).first().waitFor();
+  await page.getByRole("heading", { name: "Reviewer reassigned", exact: true }).first().waitFor();
+  assert.equal(await page.getByText(/document issued|file operations disabled/i).count(), 0);
+  const raced = await Promise.all([post(first.id, freeAgain), post(second.id, freeAgain)]);
+  assert.deepEqual(raced.map(response => response.status()).sort(), [200, 409]);
+  const initialReviewer = (await admin.query("SELECT user_id FROM rt_access.residency_assignments WHERE case_id=$1", [caseId])).rows[0].user_id;
+  await admin.query(`INSERT INTO rt_auth.session(id,token,"userId","expiresAt","updatedAt")
+    VALUES ($1,$1,$1,now()+interval '1 hour',now())`, [initialReviewer]);
+  await admin.query("INSERT INTO rt_access.session_assurance(session_id,method) VALUES ($1,'totp')", [initialReviewer]);
+  await residency.pool(true).query("SELECT rt_residency.review_application($1,$2,'refused','identity_link',false)",
+    [initialReviewer, caseId]);
+  const appeal = (await residency.pool(false).query("SELECT rt_residency.appeal_application($1,$2) AS id", [applicant, caseId])).rows[0].id;
+  const appeals = await staffConsole.query("SELECT * FROM rt_residency.assignment_queue($1,'unassigned','appeal','submitted',1)", [session]);
+  const eligible = appeals.rows.find(item => item.case_id === appeal).candidates;
+  assert.ok(!eligible.some(person => person.id === initialReviewer || person.id === conflicted.id || person.id === reviewerId));
+  await assert.rejects(staffConsole.query(sqlChange, [session, appeal, initialReviewer, await readVersion(appeal)]), { code: "42501" });
+  await admin.query("UPDATE rt_access.session_assurance SET assignment_reauth_at=now()-interval '5 minutes' WHERE session_id=$1", [session]);
+  assert.equal((await post(second.id, await readVersion(caseId))).status(), 403);
+  await assert.rejects(staffConsole.query(sqlChange, [session, caseId, second.id, null]), { code: "RT016" });
+  assert.equal((await page.request.get(origin + "/admin/security-audit")).status(), 404);
+  for (const id of [applicant, ...candidates.map(person => person.id)]) await admin.query("SELECT rt_access.purge_identity($1)", [id]);
 }

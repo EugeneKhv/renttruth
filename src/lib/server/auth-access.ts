@@ -3,7 +3,8 @@ import "server-only";
 import { getAuthPostgresPool } from "./auth-postgres.ts";
 
 export type Role = "user" | "moderator" | "admin";
-export type Permission = "moderation.queue" | "accounts.manage" | "security.audit.read";
+export type Permission = "moderation.queue" | "accounts.manage" | "security.audit.read" | "residency.verify" | "residency.assign" |
+  "staff.directory.read" | "system.health.read";
 
 export async function accountPolicy(userId: string, sessionId: string) {
   const result = await getAuthPostgresPool().query<{
@@ -12,14 +13,23 @@ export async function accountPolicy(userId: string, sessionId: string) {
     factorEnabled: boolean;
     staffAlive: boolean;
     method: "totp" | "backup" | null;
-    reauthenticated: boolean;
+    auditRemainingMs: number;
+    assignmentReauthenticated: boolean;
     permissions: Permission[];
   }>(`
     SELECT p.role, p.status = 'active' AS active,
       coalesce(u."twoFactorEnabled", false) AS "factorEnabled",
       s."createdAt" > now() - interval '8 hours' AS "staffAlive",
-      a.method, coalesce(a.reauth_at > now() - interval '5 minutes', false) AS reauthenticated,
-      ARRAY(SELECT permission FROM rt_access.role_permissions WHERE role = p.role) AS permissions
+      a.method, CASE WHEN a.reauth_at IS NULL THEN 0 ELSE greatest(0, floor(extract(epoch FROM (
+        least(a.reauth_at + interval '5 minutes', s."expiresAt", s."createdAt" + interval '8 hours') - now()
+      )) * 1000))::integer END AS "auditRemainingMs",
+      coalesce(a.assignment_reauth_at > now() - interval '5 minutes', false) AS "assignmentReauthenticated",
+      ARRAY(
+        SELECT permission FROM rt_access.role_permissions WHERE role = p.role
+        UNION ALL
+        SELECT permission FROM rt_access.residency_permissions
+        WHERE user_id = p.user_id AND p.role IN ('moderator', 'admin') AND p.status = 'active'
+      ) AS permissions
     FROM rt_access.principals p
     JOIN rt_auth."user" u ON u.id = p.user_id
     JOIN rt_auth.session s ON s."userId" = p.user_id AND s.id = $2 AND s."expiresAt" > now()

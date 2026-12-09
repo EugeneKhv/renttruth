@@ -2,18 +2,18 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   async headers() {
-    return [{
-      source: "/account/:path*",
+    return ["/account/:path*", "/admin/:path*"].map(source => ({
+      source,
       headers: [
         { key: "Cache-Control", value: "private, no-store, max-age=0" },
         { key: "Referrer-Policy", value: "no-referrer" },
         { key: "X-Robots-Tag", value: "noindex, nofollow" },
       ],
-    }];
+    }));
   },
   logging: {
     incomingRequests: {
-      ignore: [/^\/(?:api\/(?:auth|residency|reviews)|account|sign-up|verify-email|sign-in|forgot-password|reset-password)(?:\/|\?|$)/],
+      ignore: [/^\/(?:api\/(?:auth|residency|reviews)|account|admin|sign-up|verify-email|sign-in|forgot-password|reset-password)(?:\/|\?|$)/],
     },
   },
   turbopack: {

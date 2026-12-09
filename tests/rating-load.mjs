@@ -69,6 +69,30 @@ export async function checkRatingLoad(admin, t) {
       assert.notEqual(plan.Plan["Node Type"], "Function Scan");
       t.diagnostic(`${expected} reviews: median ${durations[5].toFixed(2)} ms, max ${durations.at(-1).toFixed(2)} ms, ${plan.Plan["Shared Hit Blocks"]} shared hits, ${plan.Plan["Temp Written Blocks"]} temp writes. Scans: ${[...scans].join(", ")}`);
     }
+    const employee = randomUUID();
+    await db.query(`INSERT INTO rt_auth."user"(id,name,email,"emailVerified","twoFactorEnabled")
+      VALUES ($1,'',$1 || '@example.test',true,true)`, [employee]);
+    await db.query("UPDATE rt_access.principals SET role='moderator' WHERE user_id=$1", [employee]);
+    await db.query(`INSERT INTO rt_auth.session(id,token,"userId","expiresAt","updatedAt")
+      VALUES ($1,$1,$1,now()+interval '1 hour',now())`, [employee]);
+    await db.query("INSERT INTO rt_access.session_assurance(session_id,method) VALUES ($1,'totp')", [employee]);
+    const metrics = "SELECT * FROM rt_reviews.queue_metrics($1,'moderation')";
+    const count = async () => Number((await db.query(metrics, [employee])).rows.find(row => row.metric === "reviews").total);
+    const baseline = await count();
+    await db.query(`INSERT INTO rt_reviews.revisions(review_id,revision_number,body)
+        SELECT review,2,'Synthetic pending revision' FROM rating_fixture;
+      INSERT INTO rt_reviews.revision_scores(revision_id,indicator_id,score)
+        SELECT v.id,i.id,NULL FROM rating_fixture f
+        JOIN rt_reviews.revisions v ON v.review_id=f.review AND v.revision_number=2
+        CROSS JOIN rt_reviews.indicators i;
+      UPDATE rt_reviews.revisions v SET submitted_at=now() FROM rating_fixture f WHERE f.review=v.review_id AND v.revision_number=2;
+      ANALYZE rt_reviews.revisions;
+      SET LOCAL statement_timeout='5s';`);
+    assert.equal(await count(), baseline + 6105);
+    await db.query("INSERT INTO rt_reviews.staff_building_conflicts VALUES ($1,$2)", [employee, buildings.at(-1)]);
+    assert.equal(await count(), baseline + 1105);
+    const plan = (await db.query("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + metrics, [employee])).rows[0]["QUERY PLAN"][0];
+    t.diagnostic(`Queue metrics over 6105 pending revisions: ${plan["Execution Time"]} ms, ${plan.Plan["Shared Hit Blocks"]} shared hits.`);
   } finally {
     await db.query("ROLLBACK");
     db.release();

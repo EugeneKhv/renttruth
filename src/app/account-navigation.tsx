@@ -9,12 +9,14 @@ const navLink = "inline-flex min-h-11 items-center font-semibold text-pine hover
 
 export default function AccountNavigation() {
   const pathname = usePathname();
+  const administration = pathname === "/admin" || pathname.startsWith("/admin/");
   const revision = useRef(0);
   const [signedIn, setSignedIn] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
+    if (administration) return;
     let active = true;
     async function refresh() {
       const current = ++revision.current;
@@ -29,7 +31,7 @@ export default function AccountNavigation() {
       window.removeEventListener("focus", refresh);
       window.removeEventListener(sessionChangedEvent, refresh);
     };
-  }, [pathname]);
+  }, [pathname, administration]);
 
   async function signOut() {
     setPending(true);
@@ -47,6 +49,7 @@ export default function AccountNavigation() {
     setPending(false);
   }
 
+  if (administration) return null;
   return (
     <nav aria-label="Account" className="border-b border-line bg-paper">
       <div className="frame flex flex-wrap items-center justify-end gap-x-5 text-sm">

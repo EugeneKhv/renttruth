@@ -28,7 +28,10 @@ export default function VerificationPanel({ bin, address, staff = false, uploads
     const response = await call(staff ? "queue" : "list");
     const result = await response.json();
     if (response.ok) setCases(result.cases);
-    else setNotice(result.message);
+    else {
+      if (staff) setCases([]);
+      setNotice(result.message);
+    }
   }, [staff]);
   useEffect(() => {
     let active = true;
@@ -45,7 +48,7 @@ export default function VerificationPanel({ bin, address, staff = false, uploads
     return () => { active = false; };
   }, [staff]);
 
-  async function perform(request: Promise<Response>, download = false) {
+  async function perform(request: Promise<Response>, download = false, recusedCase?: string) {
     setPending(true);
     setNotice("");
     try {
@@ -60,7 +63,8 @@ export default function VerificationPanel({ bin, address, staff = false, uploads
       } else {
         const result = await response.json();
         setNotice(result.message);
-        if (response.ok) await refresh();
+        if (response.ok && recusedCase) setCases(current => current.filter(item => item.id !== recusedCase));
+        if (response.ok || (staff && [401, 403, 404].includes(response.status))) await refresh();
       }
     } catch { setNotice("The request could not be completed. Try again."); }
     finally { setPending(false); }
@@ -153,6 +157,23 @@ export default function VerificationPanel({ bin, address, staff = false, uploads
         {!staff && item.can_appeal && <button type="button" className={secondary} disabled={pending}
           onClick={() => void perform(call("appeal", { caseId: item.id }))}>Request an independent review</button>}
         {staff && <DecisionForm item={item} pending={pending} onDecision={(body) => void perform(call("decide", body))} />}
+        {staff && <details>
+          <summary className="cursor-pointer font-semibold text-pine">Recuse from this case</summary>
+          <form className="mt-2 space-y-2" onSubmit={event => {
+            event.preventDefault();
+            const reason = new FormData(event.currentTarget).get("reason");
+            void perform(call("recuse", { caseId: item.id, reason }), false, item.id);
+          }}>
+            <label className="block">Conflict category
+              <select name="reason" className={field} defaultValue="" required>
+                <option value="" disabled>Select a category</option>
+                <option value="personal">Personal conflict</option>
+                <option value="business">Business conflict</option>
+              </select>
+            </label>
+            <button className={secondary} disabled={pending}>Confirm recusal</button>
+          </form>
+        </details>}
       </article>;
     })}
     {!staff && <Link href="/" className="text-pine underline">Find a building</Link>}

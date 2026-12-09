@@ -165,23 +165,33 @@ async function deleteAccount(body: Record<string, unknown>, headers: Headers, ow
 async function accountSecurity(
   operation: string, body: Record<string, unknown>, headers: Headers,
   session: NonNullable<Awaited<ReturnType<typeof readAccountSession>>>,
+  policyReadStartedAt: number,
 ) {
   const auth = getAuth();
   const { password, code } = body;
   const staff = session.policy.role !== "user";
-  if (operation === "staff-reauth" || operation === "staff-security-events") {
-    if (!session.policy.permissions.includes("security.audit.read")) return reply(403, "Permission denied.");
+  const assignmentReauth = operation === "staff-assignment-reauth";
+  if (operation === "staff-reauth" || operation === "staff-security-events" || assignmentReauth) {
+    const permission = assignmentReauth ? "residency.assign" : "security.audit.read";
+    if (!staff || !session.policy.permissions.includes(permission)) return reply(403, "Permission denied.");
     if (operation === "staff-security-events") {
-      if (!session.policy.reauthenticated) return reply(403, "Confirm your identity again to continue.");
-      const events = await getAuthPostgresPool().query("SELECT * FROM rt_access.recent_events()");
-      return reply(200, "Recent security events.", undefined, true, undefined, { events: events.rows });
+      const remaining = () => Math.floor(session.policy.auditRemainingMs - (performance.now() - policyReadStartedAt));
+      const reauthRequired = () => reply(403, "Confirm your identity again to continue.", undefined, true, undefined,
+        { reauthRequired: true });
+      if (remaining() <= 0) return reauthRequired();
+      const events = await getAuthPostgresPool().query("SELECT occurred_at, action, actor_source FROM rt_access.recent_events()");
+      const remainingMs = remaining();
+      if (remainingMs <= 0) return reauthRequired();
+      return reply(200, "Recent security events.", undefined, true, undefined, { events: events.rows, remainingMs });
     }
     if (!validPassword(password) || !validCode(code)) return reply(400, "Enter your password and authenticator code.");
     const passwordCheck = await auth.api.verifyPassword({ headers, body: { password }, asResponse: true });
     if (!passwordCheck.ok) return reply(passwordCheck.status >= 500 ? 503 : 403, "Identity confirmation failed.");
     const factor = await auth.api.verifyTOTP({ headers, body: { code, trustDevice: false }, asResponse: true });
     if (!factor.ok) return reply(factor.status >= 500 ? 503 : 403, "Identity confirmation failed.");
-    const updated = await getAuthPostgresPool().query("SELECT rt_access.record_reauth($1) AS recorded", [session.session.id]);
+    const record = assignmentReauth ? "SELECT rt_access.record_assignment_reauth($1) AS recorded"
+      : "SELECT rt_access.record_reauth($1) AS recorded";
+    const updated = await getAuthPostgresPool().query(record, [session.session.id]);
     return updated.rows[0].recorded ? reply(200, "Identity confirmed.") : reply(403, "Identity confirmation failed.");
   }
   if (staff) return reply(403, "Contact an operator for help with staff authentication.");
@@ -228,7 +238,8 @@ async function handleAccount(operation: string, body: Record<string, unknown>, r
     : read || securityRead ? 60 : 20, accountWindowMs)) {
     return reply(429, "Too many requests. Try again in a few minutes.", 300);
   }
-  const inputCount = erasing ? (current.policy.factorEnabled ? 3 : 2) : passwordChange ? 3 : ["staff-reauth", "totp-disable"].includes(operation) ? 2
+  const inputCount = erasing ? (current.policy.factorEnabled ? 3 : 2) : passwordChange ? 3
+    : ["staff-reauth", "staff-assignment-reauth", "totp-disable"].includes(operation) ? 2
     : ["end-session", "totp-setup", "totp-enable"].includes(operation) ? 1 : 0;
   if (Object.keys(body).length !== inputCount) {
     return reply(400, "Check the information and try again.");
@@ -237,10 +248,11 @@ async function handleAccount(operation: string, body: Record<string, unknown>, r
 
   return withAccountMutation(erasing ? null : current.user.email, async () => {
     // Another request might have revoked this cookie while it waited for the lock.
+    const policyReadStartedAt = performance.now();
     const session = await readAccountSession(headers);
     if (!session) return reply(401, "Please sign in to continue.", undefined, false);
     if (erasing) return deleteAccount(body, headers, ownerKey, session);
-    if (security) return accountSecurity(operation, body, headers, session);
+    if (security) return accountSecurity(operation, body, headers, session, policyReadStartedAt);
     const auth = getAuth();
     if (passwordChange) {
       const { currentPassword, password, passwordConfirmation } = body;

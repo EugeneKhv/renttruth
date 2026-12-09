@@ -82,16 +82,26 @@ export function evidenceService(pool: Pool, store: EvidenceBlobStore, keys: Evid
 
     async download(sessionId: string, id: string) {
       try {
-        return await transaction(pool, async db => {
+        const result = await transaction(pool, async db => {
           const result = await db.query<{ media_type: string; bytes: number }>(
             "SELECT * FROM rt_evidence.read_document($1,$2)", [sessionId, id],
           );
           const document = result.rows[0];
           if (!document) return null;
-          const { contents } = decryptEvidence(id, await store.read(id), keys);
-          if (contents.length !== document.bytes || evidenceFormat(contents) !== document.media_type) {
-            throw new Error("Invalid evidence contents");
+          let contents: Buffer;
+          try {
+            ({ contents } = decryptEvidence(id, await store.read(id), keys));
+            if (contents.length !== document.bytes || evidenceFormat(contents) !== document.media_type) {
+              throw new Error("Invalid evidence contents");
+            }
+          } catch {
+            await db.query("SELECT rt_evidence.record_document_denial($1,'storage_unavailable')", [sessionId]);
+            return "unavailable";
           }
+          const delivery = await db.query<{ allowed: boolean }>(
+            "SELECT rt_evidence.finish_document_delivery($1,$2) AS allowed", [sessionId, id],
+          );
+          if (!delivery.rows[0].allowed) return null;
           const extension = document.media_type === "application/pdf" ? "pdf" : "png";
           return new Response(new Uint8Array(contents), {
             headers: {
@@ -104,6 +114,8 @@ export function evidenceService(pool: Pool, store: EvidenceBlobStore, keys: Evid
             },
           });
         });
+        if (result === "unavailable") throw new Error("Evidence storage unavailable");
+        return result;
       } catch {
         throw new Error("Evidence download unavailable");
       }
@@ -123,26 +135,44 @@ export async function createEvidenceService() {
 }
 
 export function evidenceMaintenance(pool: Pool, store: EvidenceBlobStore) {
+  async function pruneFiles() {
+    for await (const id of store.list()) await pool.query("SELECT rt_evidence.track_orphan($1)", [id]);
+    const expired = await pool.query<{ count: number }>("SELECT rt_evidence.expire_documents(100) AS count");
+    let deleted = 0;
+    let deferred = 0;
+    for (let index = 0; index < 100; index++) {
+      const state = await transaction(pool, async db => {
+        const result = await db.query<{ id: string | null }>("SELECT rt_evidence.next_deletion() AS id");
+        const id = result.rows[0].id;
+        if (!id) return "empty";
+        const removed = await store.remove(id).then(() => true, () => false);
+        await db.query("SELECT rt_evidence.finish_deletion($1,$2)", [id, removed]);
+        return removed ? "deleted" : "deferred";
+      });
+      if (state === "empty") break;
+      if (state === "deleted") deleted++;
+      else deferred++;
+    }
+    return { expired: expired.rows[0].count, deleted, deferred };
+  }
+
   return {
     async run() {
-      for await (const id of store.list()) await pool.query("SELECT rt_evidence.track_orphan($1)", [id]);
-      const expired = await pool.query<{ count: number }>("SELECT rt_evidence.expire_documents(100) AS count");
-      let deleted = 0;
-      let deferred = 0;
-      for (let index = 0; index < 100; index++) {
-        const state = await transaction(pool, async db => {
-          const result = await db.query<{ id: string | null }>("SELECT rt_evidence.next_deletion() AS id");
-          const id = result.rows[0].id;
-          if (!id) return "empty";
-          const removed = await store.remove(id).then(() => true, () => false);
-          await db.query("SELECT rt_evidence.finish_deletion($1,$2)", [id, removed]);
-          return removed ? "deleted" : "deferred";
-        });
-        if (state === "empty") break;
-        if (state === "deleted") deleted++;
-        else deferred++;
+      try {
+        await pool.query("SELECT rt_evidence.prune_residency_audit()");
+      } catch (error) {
+        await pool.query("SELECT rt_monitor.record_journal_failure()").catch(() => {});
+        await pool.query("SELECT rt_monitor.record_evidence_cleanup(false)").catch(() => {});
+        throw error;
       }
-      return { expired: expired.rows[0].count, deleted, deferred };
+      try {
+        const result = await pruneFiles();
+        await pool.query("SELECT rt_monitor.record_evidence_cleanup(true)");
+        return result;
+      } catch (error) {
+        await pool.query("SELECT rt_monitor.record_evidence_cleanup(false)").catch(() => {});
+        throw error;
+      }
     },
 
     async rotate(keys: EvidenceKeys) {
