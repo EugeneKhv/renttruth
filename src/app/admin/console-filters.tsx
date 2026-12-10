@@ -21,7 +21,7 @@ export function FilterSelect({ label, name, selected, labels }: {
   const id = "filter-" + name;
   return <div className="grid min-w-0 gap-1 text-sm font-medium">
     <label htmlFor={id}>{label}</label>
-    <select id={id} name={name} defaultValue={selected} className="min-h-11 rounded-lg border border-line bg-white px-3">
+    <select id={id} name={name} defaultValue={selected} className="ui-field">
       {Object.entries(labels).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
     </select>
   </div>;

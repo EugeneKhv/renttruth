@@ -5,9 +5,9 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { AssignmentCase } from "@/lib/server/staff-console";
 import { authRequest } from "../auth-client";
 
-const primary = "min-h-11 rounded-lg bg-pine px-4 py-2 text-sm font-semibold text-white disabled:opacity-50";
-const secondary = "min-h-11 rounded-lg border border-line px-4 py-2 text-sm font-semibold text-pine disabled:opacity-50";
-const field = "min-h-11 w-full min-w-0 rounded-lg border border-line bg-white px-3";
+const primary = "ui-primary text-sm";
+const secondary = "ui-secondary text-sm";
+const field = "ui-field";
 const stages = { submitted: "Submitted", needs_more: "More evidence requested", approved: "Approved", suspended: "Suspended" };
 const date = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
 type Change = { item: AssignmentCase; reviewer: string | null; reason: string };

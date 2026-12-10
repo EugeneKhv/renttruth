@@ -24,6 +24,9 @@ import { checkReviewModeration, moderationTestUrl } from "./review-moderation.mj
 import { checkRatingLoad } from "./rating-load.mjs";
 import { checkPublicBuildingFeedback } from "./public-building-feedback.mjs";
 import { checkReviewCasework } from "./review-casework.mjs";
+import { checkAddressSearchBrowser } from "./address-search-browser.mjs";
+import { checkManagementStates, checkStage3Widths } from "./ui-stage3-browser.mjs";
+import { assertFinalUiAccessibility, checkFinalUi, checkPublicUi } from "./ui-acceptance-browser.mjs";
 
 // Next.js resolves this marker on the server. Allow only the auth modules
 // under test to resolve it when executing them directly in Node.js.
@@ -193,6 +196,13 @@ test("PostgreSQL 18.6 auth migration, role isolation and Better Auth integration
   const legacyApplicant = randomUUID();
   const legacyCase = randomUUID();
   let previousRevision;
+  const managementContract = () => admin.query(`
+    SELECT p.proname,p.proowner,p.proacl::text,p.prosecdef,p.proconfig,
+      CASE WHEN p.proname <> 'my_casework' THEN pg_get_functiondef(p.oid) END AS definition
+    FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='rt_reviews' AND p.proname IN
+      ('my_casework','decide_authority','submit_response','decide_response') ORDER BY p.proname
+  `);
   for (const migration of migrations) {
     if (migration === "20261209000200_harden_residency_access.sql") {
       await admin.query(`INSERT INTO rt_auth."user"(id,name,email,"emailVerified")
@@ -210,7 +220,37 @@ test("PostgreSQL 18.6 auth migration, role isolation and Better Auth integration
       previousRevision = (await admin.query(`INSERT INTO rt_access.residency_assignments(case_id,user_id)
         VALUES ($1,$2) RETURNING revision`, [legacyCase, legacyReviewer])).rows[0].revision;
     }
+    const managementMigration = migration === "20261209000900_project_management_request_outcome.sql";
+    const previousContract = managementMigration ? (await managementContract()).rows : null;
+    if (managementMigration) {
+      await admin.query(`INSERT INTO rt_auth.session(id,token,"userId","expiresAt","updatedAt")
+        VALUES ($1,$1,$1,now()+interval '1 hour',now())`, [legacyApplicant]);
+      for (const [bin, name, initial] of [
+        ["1700096", "Synthetic declined legacy request", "revoked"],
+        ["1700097", "Synthetic revoked legacy authority", "verified"],
+      ]) {
+        await admin.query(`WITH building AS (
+          INSERT INTO public.buildings(source_name,retrieved_at) VALUES ('Synthetic legacy authority',now()) RETURNING id
+        ), identifiers AS (
+          INSERT INTO public.building_identifiers(building_id,identifier_type,identifier_value,source_name,retrieved_at,verified_at)
+          SELECT id,'bin',$2,'Synthetic',now(),now() FROM building
+        )
+        INSERT INTO rt_reviews.management_authority(account_id,building_id,organization,status)
+        SELECT $1,id,$3,$4 FROM building`, [legacyApplicant, bin, name, initial]);
+      }
+      await admin.query("UPDATE rt_reviews.management_authority SET status='revoked' WHERE account_id=$1", [legacyApplicant]);
+    }
+    const readLegacyAuthorities = () => admin.query("SELECT rt_reviews.my_casework($1)->'authorities' AS rows", [legacyApplicant]);
+    const previousAuthorities = managementMigration ? (await readLegacyAuthorities()).rows[0].rows : null;
     await admin.query(await readFile(new URL(migration, migrationsDirectory), "utf8"));
+    if (previousContract) {
+      assert.equal(previousContract.length, 4);
+      assert.deepEqual((await managementContract()).rows, previousContract);
+      await assert.rejects(admin.query("SELECT rt_reviews.my_casework('missing-session')"), { code: "42501" });
+      assert.deepEqual(previousAuthorities.map(item => item.status), ["revoked", "revoked"]);
+      assert.deepEqual((await readLegacyAuthorities()).rows[0].rows,
+        previousAuthorities.map((item, index) => ({ ...item, closedWithoutApproval: index === 0 })));
+    }
   }
   assert.equal((await admin.query("SELECT revision FROM rt_residency.assignment_versions WHERE case_id=$1", [legacyCase])).rows[0].revision,
     previousRevision);
@@ -338,6 +378,15 @@ test("PostgreSQL 18.6 auth migration, role isolation and Better Auth integration
     assert.equal((await publicRequest("sign-in/email", { email, password })).status, 404);
     assert.equal((await publicRequest("request-password-reset", { email })).status, 404);
     assert.equal((await publicRequest("register", { ...registrationBody(email), name: "Unexpected" })).status, 400);
+    for (const fields of [
+      { review: "https://example.test/" },
+      { review: "//example.test" },
+      { review: ["1000099"] },
+      { review: "1000099", residency: "1000098" },
+      { returnTo: "/account/reviews/1000099" },
+    ]) {
+      assert.equal((await publicRequest("register", { ...registrationBody(email), ...fields })).status, 400);
+    }
     assert.equal((await publicRequest("register", { email, password: "short" })).status, 400);
     assert.equal((await publicRequest("register", { email: "x".repeat(4096) })).status, 400);
     process.env.NODE_ENV = "production";
@@ -1247,6 +1296,10 @@ async function checkBrowser(t, password, changeAccess, residency, admin, staffCo
     executablePath: process.env.RENTTRUTH_TEST_BROWSER_EXECUTABLE,
   });
   t.after(() => browser.close());
+  await t.test("Public navigation, accessibility and responsive layout over HTTPS", { timeout: 120_000 }, () =>
+    checkPublicUi(browser, origin));
+  await t.test("address combobox handles keyboard, focus, touch, late replies and network failures over HTTPS", { timeout: 120_000 }, () =>
+    checkAddressSearchBrowser(browser, origin));
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 375, height: 800 } });
   const page = await context.newPage();
   page.setDefaultTimeout(20000);
@@ -1265,10 +1318,30 @@ async function checkBrowser(t, password, changeAccess, residency, admin, staffCo
   }
   await expectAdminDenied();
   await page.goto(origin + "/buildings/" + syntheticBin);
+  await page.getByRole("link", { name: "Verify residency" }).click();
+  assert.equal(await page.getByRole("main").getByRole("link", { name: "Sign in", exact: true }).getAttribute("href"),
+    "/sign-in?residency=" + syntheticBin);
+  assert.equal((await page.request.get(origin + "/account/reviews/1700099")).status(), 404);
+  await admin.query(`WITH unpublished AS (
+    INSERT INTO public.buildings(source_name,retrieved_at) VALUES ('Synthetic unpublished fixture',now()) RETURNING id
+  ) INSERT INTO public.building_identifiers(building_id,identifier_type,identifier_value,source_name,retrieved_at,verified_at)
+    SELECT id,'bin','1700098','Synthetic',now(),now() FROM unpublished`);
+  assert.equal((await page.request.get(origin + "/account/reviews/1700098")).status(), 404);
+  await page.goto(origin);
   await page.getByRole("link", { name: "Write a review" }).click();
+  await page.getByText("Find your building to write a review.").waitFor();
+  await page.reload();
+  const search = page.getByRole("combobox", { name: "Building address" });
+  await page.getByText("Find your building to write a review.").waitFor();
+  assert.equal(await search.evaluate(input => document.activeElement === input), true);
+  await search.fill("999 Synthetic Ex");
+  await page.getByRole("option").filter({ hasText: "999 Synthetic Example Way" }).click();
+  await page.waitForURL(origin + "/account/reviews/" + syntheticBin);
   await page.getByRole("link", { name: "Create an account" }).waitFor();
   assert.match((await page.request.get(page.url())).headers()["cache-control"], /no-store/);
-  await page.goto(origin + "/sign-up");
+  await page.getByRole("link", { name: "Create an account" }).click();
+  await page.waitForURL(origin + "/sign-up?review=" + syntheticBin);
+  await page.reload();
   await page.getByLabel("Email address").fill("browser@example.test");
   assert.equal(await page.locator("input").count(), 1);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -1278,6 +1351,15 @@ async function checkBrowser(t, password, changeAccess, residency, admin, staffCo
   await page.getByRole("button", { name: "Send verification email", exact: true }).click();
   await page.getByRole("status").getByText(/check your inbox/).waitFor();
   const message = takeTestAuthMail("verification");
+  assert.equal(new URL(message.url).search, "?review=" + syntheticBin);
+  await page.goto(message.url);
+  await page.waitForFunction(() => location.hash === "");
+  await page.reload();
+  await page.getByRole("button", { name: "Verify email" }).click();
+  await page.getByText("Open the verification link in your original email again, or request a new verification email.").waitFor();
+  assert.equal(await page.getByRole("link", { name: "Request a new verification email" }).getAttribute("href"),
+    "/sign-up?review=" + syntheticBin);
+  await checkFinalUi(page, "verify_email_reload");
   await page.goto(message.url);
   await page.waitForFunction(() => location.hash === "");
   const verified = page.waitForResponse(response => new URL(response.url()).pathname === "/api/auth/verify-email");
@@ -1291,17 +1373,19 @@ async function checkBrowser(t, password, changeAccess, residency, admin, staffCo
   assert.equal(new URL(page.url()).hash, "");
   assert.deepEqual(await context.cookies(), []);
   assert.ok(requestUrls.every(url => !url.includes(verificationToken(message.url)) && !url.includes(password)));
-  async function signIn(pwd) {
-    await page.getByRole("navigation", { name: "Account" }).getByRole("link", { name: "Sign In", exact: true }).click();
+  async function signIn(pwd, continuation = false, linkName = "Sign in") {
+    if (continuation) await page.getByRole("main").getByRole("link", { name: linkName, exact: true }).click();
+    else await page.getByRole("navigation", { name: "Account" }).getByRole("link", { name: "Sign In", exact: true }).click();
     await page.getByLabel("Email address").fill("browser@example.test");
     await page.getByLabel("Password", { exact: true }).fill(pwd);
     const signedIn = page.waitForResponse(response => new URL(response.url()).pathname === "/api/auth/sign-in");
     await page.getByRole("button", { name: "Sign In", exact: true }).click();
     assert.equal((await signedIn).status(), 200);
     await page.getByRole("button", { name: "Sign Out" }).waitFor();
-    assert.equal(new URL(page.url()).pathname, "/");
+    await page.waitForURL(origin + (continuation ? "/account/reviews/" + syntheticBin : "/"));
   }
-  await signIn(password);
+  await signIn(password, true);
+  await page.getByText(/Verified residency at this building is required/).waitFor();
   const [cookie] = await context.cookies();
   assert.equal(cookie.secure && cookie.httpOnly, true);
   assert.equal(cookie.domain, "127.0.0.1");
@@ -1311,12 +1395,15 @@ async function checkBrowser(t, password, changeAccess, residency, admin, staffCo
   await page.getByRole("heading", { name: "My account" }).waitFor();
   await page.getByText("browser@example.test", { exact: true }).waitFor();
   await page.getByText("Current session", { exact: true }).waitFor();
+  await checkFinalUi(page, "account");
   const accountPage = await page.request.get(origin + "/account");
   assert.match(accountPage.headers()["cache-control"], /no-store/);
   assert.ok(!(await accountPage.text()).includes("browser@example.test"));
-  await page.goto(origin + "/buildings/" + syntheticBin);
+  await page.goto(origin + "/account/reviews/" + syntheticBin);
   await page.getByRole("link", { name: "Verify residency" }).click();
   await page.getByRole("heading", { name: "My Verifications" }).waitFor();
+  assert.equal(new URL(page.url()).search, "?review=" + syntheticBin);
+  await page.reload();
   assert.match((await page.request.get(page.url())).headers()["cache-control"], /no-store/);
   await page.getByLabel("Residence status").selectOption("former");
   await page.getByLabel("Move-out date").fill("2001-07-16");
@@ -1325,6 +1412,7 @@ async function checkBrowser(t, password, changeAccess, residency, admin, staffCo
   await page.getByLabel("Residence status").selectOption("current");
   await page.getByRole("button", { name: "Start application" }).click();
   await page.getByRole("heading", { name: "Draft" }).waitFor();
+  await checkFinalUi(page, "residency_draft");
   assert.equal(await page.getByRole("button", { name: "Upload document" }).isDisabled(), true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   const applicantCases = await page.request.post(origin + "/api/residency/list", { headers: { Origin: origin }, data: {} });
@@ -1345,11 +1433,19 @@ async function checkBrowser(t, password, changeAccess, residency, admin, staffCo
     headers: { Origin: origin }, data: { bin: syntheticBin, version: null, body: "Synthetic text", scores: Array(16).fill(null), step: 0 },
   });
   assert.equal(blockedDraft.status(), 403);
+  await page.getByRole("link", { name: "My Account" }).click();
+  await page.getByRole("link", { name: "My Verifications" }).click();
+  await page.getByRole("heading", { name: "Under review" }).waitFor();
+  assert.equal(await page.getByRole("link", { name: "View building (BIN " + syntheticBin + ")" }).getAttribute("href"),
+    "/buildings/" + syntheticBin);
   await admin.query(`UPDATE rt_residency.claims SET status='verified' WHERE id=(
     SELECT claim_id FROM rt_residency.cases WHERE id=$1
   )`, [caseId]);
+  await admin.query("UPDATE rt_residency.cases SET workflow_stage='approved',closed_at=now() WHERE id=$1", [caseId]);
   await page.reload();
+  await page.getByRole("link", { name: "Write or edit your review" }).click();
   await page.getByRole("heading", { name: "Noise and comfort" }).waitFor();
+  await checkFinalUi(page, "review_wizard");
   assert.equal(await page.getByLabel("Sound insulation").inputValue(), "");
   await page.getByLabel("Sound insulation").selectOption("0");
   await page.getByRole("button", { name: "Save and continue" }).click();
@@ -1368,13 +1464,25 @@ async function checkBrowser(t, password, changeAccess, residency, admin, staffCo
   await page.getByRole("heading", { name: "Sign in to RentTruth" }).waitFor();
   const signedOutEditor = await page.request.get(origin + "/account/reviews/" + syntheticBin);
   assert.ok(!(await signedOutEditor.text()).includes(reviewText));
-  await page.goto(origin + "/forgot-password");
+  await page.goto(origin + "/sign-in?review=https%3A%2F%2Fexample.invalid");
+  assert.equal(await page.getByRole("link", { name: "Forgot your password?" }).getAttribute("href"), "/forgot-password");
+  await page.goto(origin + "/sign-in?residency=" + syntheticBin);
+  await page.getByRole("link", { name: "Forgot your password?" }).click();
+  assert.equal(await page.getByRole("link", { name: "Back to sign in" }).getAttribute("href"), "/sign-in?residency=" + syntheticBin);
+  await page.goto(origin + "/sign-in?review=" + syntheticBin);
+  await page.getByRole("link", { name: "Forgot your password?" }).click();
+  await page.waitForURL(origin + "/forgot-password?review=" + syntheticBin);
+  await page.getByRole("link", { name: "Back to sign in" }).click();
+  await page.waitForURL(origin + "/sign-in?review=" + syntheticBin);
+  await page.getByRole("link", { name: "Forgot your password?" }).click();
   await page.getByLabel("Email address").fill("browser@example.test");
   await page.getByRole("button", { name: "Send reset link" }).click();
   await page.getByRole("status").getByText(/check your inbox/).waitFor();
   const recovery = takeTestAuthMail("password-reset");
+  assert.equal(new URL(recovery.url).search, "?review=" + syntheticBin);
   await page.goto(recovery.url);
   await page.waitForFunction(() => location.hash === "");
+  assert.equal(new URL(page.url()).search, "?review=" + syntheticBin);
   const newPassword = randomBytes(24).toString("hex");
   await page.getByLabel("New password", { exact: true }).fill(newPassword);
   await page.getByLabel("Confirm new password").fill(newPassword);
@@ -1382,7 +1490,8 @@ async function checkBrowser(t, password, changeAccess, residency, admin, staffCo
   await page.getByRole("status").getByText(/Your password has been reset/).waitFor();
   await page.getByRole("navigation", { name: "Account" }).getByRole("link", { name: "Sign In", exact: true }).waitFor();
   assert.deepEqual(await context.cookies(), []);
-  await signIn(newPassword);
+  await checkFinalUi(page, "reset_password_complete");
+  await signIn(newPassword, true, "Back to sign in");
   await page.getByRole("link", { name: "My Account" }).click();
   await page.getByRole("link", { name: "My Reviews", exact: true }).click();
   await page.getByRole("link", { name: "Continue draft for building " + syntheticBin }).click();
@@ -1599,9 +1708,11 @@ async function checkBrowser(t, password, changeAccess, residency, admin, staffCo
   await publicCard.getByText("Report received.", { exact: true }).waitFor();
   await publicCard.getByRole("link", { name: "Submit a management response" }).click();
   await page.getByText("Verified authority for this building is required.", { exact: true }).waitFor();
+  await checkStage3Widths(page, "management_new");
   await page.getByLabel("Public organization name").fill("Synthetic Management Company");
   await page.getByRole("button", { name: "Request verification" }).click();
-  await page.getByText(/Synthetic Management Company.*pending/).waitFor();
+  await page.getByText("Pending review", { exact: true }).waitFor();
+  await checkManagementStates(page, admin, origin);
   await page.goto(origin + "/account/review-cases");
   await page.getByRole("heading", { name: "Review cases" }).waitFor();
   assert.equal(await page.getByText(reportableText, { exact: true }).count(), 0);
@@ -1629,6 +1740,7 @@ async function checkBrowser(t, password, changeAccess, residency, admin, staffCo
   await staffSignIn();
   await page.goto(origin + "/admin");
   await page.getByText("Administrator", { exact: true }).waitFor();
+  await checkFinalUi(page, "admin_dashboard");
   assert.deepEqual(await staffNav.getByRole("link").allTextContents(),
     ["Dashboard", "Representatives", "Security audit", "Staff & permissions", "System health"]);
   await page.getByRole("link", { name: "Pending representative requests", exact: true }).waitFor();
@@ -1645,6 +1757,7 @@ async function checkBrowser(t, password, changeAccess, residency, admin, staffCo
   await health("Evidence cleanup", "Not verified");
   await health("Database backup", "Stale");
   await health("WAL archiving", "Not configured");
+  await checkFinalUi(page, "system_health");
   await expectStaffRoute("/admin/system-health", 200);
   const housekeeping = await page.request.get(origin + "/admin/system-health");
   assert.ok(!(await housekeeping.text()).includes(changedPassword));
@@ -1719,6 +1832,7 @@ async function checkBrowser(t, password, changeAccess, residency, admin, staffCo
   await confirmAudit();
   await auditTable.getByText("Staff identity confirmed").first().waitFor();
   await auditTable.getByText("Account blocked", { exact: true }).first().waitFor();
+  await checkFinalUi(page, "audit_open");
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   const auditJson = await auditRead();
   assert.equal(auditJson.status(), 200);
@@ -1770,6 +1884,7 @@ async function checkBrowser(t, password, changeAccess, residency, admin, staffCo
   await t.test("public building feedback is private, fresh, pageable and load tested", async publicTest => {
     await checkPublicBuildingFeedback(publicTest, admin, page, origin);
   });
+  assertFinalUiAccessibility();
 }
 
 async function checkBrowserAssignments({ page, admin, residency, staffConsole, reviewerId, password, key }) {

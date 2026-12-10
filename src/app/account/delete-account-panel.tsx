@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { authRequest, sessionChangedEvent } from "../auth-client";
 
-const inputClass = "min-h-11 w-full rounded-lg border border-[#9baea0] px-3";
+const inputClass = "ui-field";
 
 export default function DeleteAccountPanel({
   twoFactorEnabled, admin, onDeleted,

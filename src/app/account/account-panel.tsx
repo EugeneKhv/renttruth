@@ -8,7 +8,7 @@ import { authRequest, sessionChangedEvent, type AccountDetails } from "../auth-c
 import TotpPanel from "./totp-panel";
 import DeleteAccountPanel from "./delete-account-panel";
 
-const buttonClass = "min-h-11 rounded-lg border border-line px-3 text-sm font-semibold text-pine hover:bg-mint disabled:opacity-60";
+const buttonClass = "ui-secondary text-sm";
 const passwordFields = [
   { name: "currentPassword", label: "Current password", autoComplete: "current-password" },
   { name: "password", label: "New password", autoComplete: "new-password" },
@@ -141,7 +141,7 @@ export default function AccountPanel() {
                 <p className="mt-1 text-sm text-muted">Last active <Time value={session.lastActivity} /></p>
               </div>
               <button type="button" disabled={pending} className={buttonClass}
-                aria-label={session.current ? "End current session" : `End session in ${session.browser}`}
+                aria-label={session.current ? "End session on this device" : `End session in ${session.browser}`}
                 onClick={() => submit("end-session", { handle: session.handle })}>End session</button>
             </li>
           ))}

@@ -22,8 +22,7 @@ function ReportFeedback({ token, response = false }: { token: string; response?:
   </details>;
 }
 
-function RatingValue({ rating }: { rating: PublicBuildingFeedback["overall"] }) {
-  if (!rating) return <p className="text-sm text-muted">Not enough reviews</p>;
+function RatingValue({ rating }: { rating: NonNullable<PublicBuildingFeedback["overall"]> }) {
   const { score, responseRange } = rating;
   const color = score < 2.5 ? "bg-rose-700" : score < 3.5 ? "bg-amber-700" : "bg-pine";
   return (
@@ -42,24 +41,43 @@ function RatingValue({ rating }: { rating: PublicBuildingFeedback["overall"] }) 
 export async function ResidentFeedback({ bin, page }: { bin: string; page: number }) {
   const feedback = await loadBuildingFeedback(bin, page);
   if (!feedback) return (
-    <p role="status" className="mt-8 rounded-2xl border border-line p-5 text-muted">
-      Resident reviews and ratings are temporarily unavailable. Please try again later.
-    </p>
+    <section aria-labelledby="resident-reviews" className="mt-5 ui-card p-5 sm:p-7">
+      <h2 id="resident-reviews" className="display scroll-mt-4 text-2xl">Resident reviews</h2>
+      <p role="status" className="mt-2 text-muted">Resident reviews and ratings are temporarily unavailable. Please try again later.</p>
+    </section>
+  );
+  const categories = reviewIndicators.map(({ id, label }) => ({ id, label, rating: feedback.categories[id - 1] }));
+  const rated = categories.filter(category => category.rating);
+  const allRated = rated.length === categories.length;
+  const renderCategory = ({ id, label, rating }: typeof categories[number]) => (
+    <div key={id} className="border-t border-line pt-3">
+      <dt className="font-semibold">{label}</dt>
+      <dd>{rating ? <RatingValue rating={rating} /> : <p className="text-sm text-muted">Not enough reviews</p>}</dd>
+    </div>
   );
   const href = (nextPage: number) => `/buildings/${bin}${nextPage === 1 ? "" : `?reviewPage=${nextPage}`}#resident-reviews`;
   return (
     <>
-      <section aria-labelledby="building-rating" className="mt-8 rounded-2xl border border-line bg-white p-5 sm:p-7">
+      <section aria-labelledby="building-rating" className="mt-5 ui-card p-5 sm:p-7">
         <h2 id="building-rating" className="display text-2xl">Building rating</h2>
-        <div className="mt-2 max-w-sm"><RatingValue rating={feedback.overall} /></div>
-        <dl className="mt-6 grid gap-x-7 gap-y-4 sm:grid-cols-2">
-          {reviewIndicators.map(({ id, label }) => (
-            <div key={id} className="border-t border-line pt-3">
-              <dt className="font-semibold">{label}</dt>
-              <dd><RatingValue rating={feedback.categories[id - 1]} /></dd>
-            </div>
-          ))}
-        </dl>
+        <div role="group" aria-label="Overall rating" className="mt-2 max-w-sm">
+          {feedback.overall ? <RatingValue rating={feedback.overall} /> :
+            <p className="text-muted">Not enough reviews for an overall rating yet.</p>}
+        </div>
+        {!allRated && <p className="mt-3 text-sm text-muted">
+          {rated.length
+            ? `${rated.length} of ${categories.length} categories have a rating. The others need more reviews.`
+            : "Individual categories need more reviews before ratings can be shown."}
+        </p>}
+        <details open={allRated} className="peer mt-4">
+          <summary className="cursor-pointer rounded-lg py-2 font-semibold text-pine">All {categories.length} rating categories</summary>
+          <dl className="mt-2 grid gap-x-7 gap-y-4 sm:grid-cols-2">
+            {categories.map(renderCategory)}
+          </dl>
+        </details>
+        {!allRated && rated.length > 0 && <dl className="mt-3 grid gap-x-7 gap-y-4 sm:grid-cols-2 peer-open:hidden">
+          {rated.map(renderCategory)}
+        </dl>}
       </section>
       <section aria-labelledby="resident-reviews" className="mt-8">
         <h2 id="resident-reviews" className="display scroll-mt-4 text-2xl">Resident reviews</h2>
@@ -69,7 +87,7 @@ export async function ResidentFeedback({ bin, page }: { bin: string; page: numbe
           <ol className="mt-4 space-y-3">
             {feedback.reviews.map(({ text, publicationMonth, reportToken, response }) => (
               <li key={reportToken}>
-                <article className="rounded-2xl border border-line bg-white p-5">
+                <article className="ui-card p-5">
                   <header className="flex flex-wrap items-baseline justify-between gap-2">
                     <p className="text-sm font-semibold text-pine">Verified Resident</p>
                     {publicationMonth && (

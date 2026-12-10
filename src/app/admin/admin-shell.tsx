@@ -54,7 +54,7 @@ export default function AdminShell({ current, policy, children }: {
             </Link>)}
         </nav>
       </aside>
-      <main className="min-w-0 rounded-2xl border border-line bg-white p-4 sm:p-7">
+      <main id="main-content" tabIndex={-1} className="ui-card p-4 sm:p-7">
         <h1 className="display text-3xl tracking-tight sm:text-4xl">{current.title}</h1>
         {children}
       </main>

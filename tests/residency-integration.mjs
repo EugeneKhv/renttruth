@@ -14,8 +14,8 @@ export async function seedResidencyBuilding(admin) {
   const building = randomUUID();
   const batch = randomUUID();
   await admin.query(`INSERT INTO public.buildings(id,source_name,retrieved_at,published_at) VALUES ($1,'Synthetic catalog',now(),now())`, [building]);
-  await admin.query(`INSERT INTO public.building_identifiers(building_id,identifier_type,identifier_value,source_name,retrieved_at,verified_at)
-    VALUES ($1,'bin',$2,'Synthetic catalog',now(),now())`, [building, syntheticBin]);
+  await admin.query(`INSERT INTO public.building_identifiers(building_id,identifier_type,identifier_value,source_name,source_record_id,retrieved_at,verified_at)
+    VALUES ($1,'bin',$2,'NYC BUILDING (5zhs-2jue)','synthetic-residency-building',now(),now())`, [building, syntheticBin]);
   await admin.query(`INSERT INTO public.building_addresses(building_id,borough_code,house_number,street_name,postal_code,is_primary,source_name,retrieved_at)
     VALUES ($1,1,'999','Synthetic Example Way','10001',true,'NYC PAD (bc8t-ecyu)',now())`, [building]);
   await admin.query(`INSERT INTO catalog_import.import_runs(id,scope,snapshot_sha256,rules_version,eligible_bins,processed_bins,inserted_buildings,updated_buildings,unchanged_buildings)

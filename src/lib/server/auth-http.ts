@@ -4,6 +4,7 @@ import { createHmac } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { setTimeout } from "node:timers/promises";
 import { APIError } from "better-auth/api";
+import { buildingIntentHref, readBuildingIntent } from "../building-intent.ts";
 import {
   accountDetails, accountOperations, browserName, opaqueAccountKey, readAccountSession,
   recordSessionActivity, withAccountMutation,
@@ -420,7 +421,8 @@ export async function handleAuthRequest(request: Request, operation: string) {
 
     const signingIn = operation === "sign-in";
     const recovering = operation === "forgot-password";
-    if (Object.keys(body).length !== (signingIn ? 2 : 1) || typeof body.email !== "string") {
+    const intent = signingIn ? undefined : readBuildingIntent(body);
+    if (Object.keys(body).length !== (signingIn || intent ? 2 : 1) || typeof body.email !== "string") {
       return reply(400, "Check the information and try again.");
     }
     const email = body.email.trim().toLowerCase();
@@ -445,9 +447,11 @@ export async function handleAuthRequest(request: Request, operation: string) {
       if (await takeQuota(`${addressQuota}:${addressKey}`, 3, accountWindowMs)) {
         await withAccountMutation(email, async () => {
           if (recovering) {
-            await getAuth().api.requestPasswordReset({ body: { email, redirectTo: origin + "/reset-password" } });
+            await getAuth().api.requestPasswordReset({
+              body: { email, redirectTo: origin + buildingIntentHref("/reset-password", intent) },
+            });
           } else {
-            await sendRegistrationLink(email, origin);
+            await sendRegistrationLink(email, origin, intent);
           }
         });
       }

@@ -7,7 +7,7 @@ export const complaintCategories = [
   ["other", "Other policy concern"],
 ] as const;
 
-export const caseInput = "mt-1 block min-h-11 w-full rounded-lg border border-line bg-white px-3 py-2";
+export const caseInput = "ui-field mt-1";
 
 export const caseReasons: Record<string, string> = {
   policy_checked: "A policy review found that this content may be published.",
@@ -20,7 +20,11 @@ type CaseStatus = { building: string | null; status: string; reason: string | nu
 export type MyCasework = {
   appealable: string[];
   appeals: CaseStatus[];
-  authorities: (CaseStatus & { organization: string })[];
+  authorities: (Omit<CaseStatus, "status"> & {
+    organization: string;
+    status: "pending" | "verified" | "suspended" | "revoked";
+    closedWithoutApproval: boolean;
+  })[];
   responses: (CaseStatus & { text: string })[];
 };
 export type CaseItem = {

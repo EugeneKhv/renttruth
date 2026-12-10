@@ -19,12 +19,12 @@ export default async function StaffDirectory({ sessionId, query }: {
     <form action={path} className="flex flex-wrap items-end gap-3">
       <FilterSelect key={role} label="Role" name="role" selected={role} labels={roles} />
       <FilterSelect key={status} label="Account status" name="status" selected={status} labels={statuses} />
-      <button className="min-h-11 rounded-lg bg-pine px-4 text-sm font-semibold text-white">Apply filters</button>
+      <button className="ui-primary text-sm">Apply filters</button>
     </form>
     {rows === null ? <p role="alert">The staff directory is temporarily unavailable.</p> :
       rows.length === 0 ? <p>No staff match these filters.</p> :
       <ul className="grid gap-3 sm:grid-cols-2">
-        {rows.slice(0, pageSize).map(member => <li key={member.email} className="min-w-0 rounded-xl border border-line p-4 text-sm">
+        {rows.slice(0, pageSize).map(member => <li key={member.email} className="ui-card p-4 text-sm">
           <h2 className="wrap-anywhere font-semibold">{member.email}</h2>
           <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2">
             <dt className="text-muted">Role</dt><dd>{roles[member.role]}</dd>

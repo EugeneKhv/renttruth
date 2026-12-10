@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { buildingIntentHref, type BuildingIntent } from "@/lib/building-intent";
 import { authRequest } from "../auth-client";
 
-export default function VerificationForm() {
+export default function VerificationForm({ intent }: { intent?: BuildingIntent }) {
   const token = useRef("");
   const setupToken = useRef("");
   const [confirmed, setConfirmed] = useState(false);
@@ -13,15 +14,20 @@ export default function VerificationForm() {
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   useEffect(() => {
-    if (window.location.hash) {
+    function readVerificationLink() {
+      if (!window.location.hash) return;
       token.current = new URLSearchParams(window.location.hash.slice(1)).get("token") ?? "";
-      window.history.replaceState(window.history.state, "", window.location.pathname);
+      window.history.replaceState(window.history.state, "", buildingIntentHref("/verify-email", intent));
+      setResult(null);
     }
-  }, []);
+    readVerificationLink();
+    window.addEventListener("hashchange", readVerificationLink);
+    return () => window.removeEventListener("hashchange", readVerificationLink);
+  }, [intent]);
 
   async function verify() {
     if (!token.current) {
-      setResult({ ok: false, message: "This link is invalid or expired. Request a new email." });
+      setResult({ ok: false, message: "Open the verification link in your original email again, or request a new verification email." });
       return;
     }
     setPending(true);
@@ -58,7 +64,7 @@ export default function VerificationForm() {
   return (
     <>
       {!confirmed && <button type="button" onClick={verify} disabled={pending}
-        className="mt-5 min-h-12 rounded-lg bg-pine px-5 font-semibold text-white hover:bg-[#225941] disabled:opacity-65">
+        className="mt-5 ui-primary hover:bg-[#225941] disabled:opacity-65">
         {pending ? "Verifying…" : "Verify email"}
       </button>}
       <p role="status" className="mt-3 text-sm text-muted">{result?.message}</p>
@@ -67,19 +73,19 @@ export default function VerificationForm() {
           <label htmlFor="registration-password">Password</label>
           <input id="registration-password" name="password" type="password" autoComplete="new-password"
             required minLength={15} maxLength={128} aria-describedby="registration-password-hint"
-            className="min-h-12 rounded-lg border border-line px-3" />
+            className="ui-field" />
           <p id="registration-password-hint" className="text-sm text-muted">Use 15 to 128 characters.</p>
           <label htmlFor="registration-confirmation">Confirm password</label>
           <input id="registration-confirmation" name="passwordConfirmation" type="password" autoComplete="new-password"
-            required minLength={15} maxLength={128} className="min-h-12 rounded-lg border border-line px-3" />
-          <button type="submit" disabled={pending} className="min-h-12 rounded-lg bg-pine px-5 font-semibold text-white">
+            required minLength={15} maxLength={128} className="ui-field" />
+          <button type="submit" disabled={pending} className="ui-primary">
             Set password
           </button>
         </form>
       )}
-      <Link href={finished ? "/sign-in" : "/sign-up"}
+      <Link href={buildingIntentHref(finished ? "/sign-in" : "/sign-up", intent)}
         className="mt-3 inline-flex min-h-11 items-center text-sm font-semibold text-pine underline underline-offset-4">
-        {finished ? "Sign in" : "Registration and email options"}
+        {finished ? "Sign in" : "Request a new verification email"}
       </Link>
     </>
   );

@@ -2,6 +2,8 @@ import { requireStaffSession } from "@/lib/server/staff-session";
 import AccountPage from "../../account-page";
 import ModerationQueue from "./moderation-queue";
 
+export const metadata = { title: "Review moderation | RentTruth" };
+
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 

@@ -1,12 +1,13 @@
 "use client";
 
 import { useRef, useState, type FormEvent } from "react";
+import type { BuildingIntent } from "@/lib/building-intent";
 import { authRequest } from "../auth-client";
 
-const inputClass = "min-h-12 w-full rounded-lg border border-[#9baea0] bg-white px-3 text-ink";
-const buttonClass = "min-h-12 rounded-lg bg-pine px-5 font-semibold text-white hover:bg-[#225941] disabled:opacity-65";
+const inputClass = "ui-field";
+const buttonClass = "ui-primary";
 
-export default function RegistrationForm() {
+export default function RegistrationForm({ intent }: { intent?: BuildingIntent }) {
   const [email, setEmail] = useState("");
   const [mode, setMode] = useState<"register" | "resend-verification">("register");
   const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null);
@@ -17,7 +18,7 @@ export default function RegistrationForm() {
     event.preventDefault();
     if (pending) return;
     const form = event.currentTarget;
-    const body = { email };
+    const body = intent ? { email, [intent.kind]: intent.bin } : { email };
     setPending(true);
     setStatus(null);
     const result = await authRequest(mode, body);
@@ -49,7 +50,7 @@ export default function RegistrationForm() {
         </button>
       </form>
       <div role="status" className="mt-3 text-sm text-ink">
-        {status && <p className="rounded-lg border border-line bg-mint p-3">{status.message}</p>}
+        {status && <p className="ui-notice">{status.message}</p>}
       </div>
       <button type="button" onClick={switchMode} disabled={pending}
         className="mt-3 inline-flex min-h-11 items-center text-sm font-semibold text-pine underline underline-offset-4">

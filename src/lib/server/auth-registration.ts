@@ -2,6 +2,7 @@ import "server-only";
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { hashPassword } from "better-auth/crypto";
+import { buildingIntentHref, type BuildingIntent } from "../building-intent.ts";
 import { sendAuthMail } from "./auth-mail.ts";
 import { getAuthPostgresPool } from "./auth-postgres.ts";
 
@@ -9,7 +10,7 @@ function key(stage: "email" | "password", token: string) {
   return `registration:${stage}:${createHash("sha256").update(token).digest("hex")}`;
 }
 
-export async function sendRegistrationLink(email: string, origin: string) {
+export async function sendRegistrationLink(email: string, origin: string, intent?: BuildingIntent) {
   const token = randomBytes(32).toString("base64url");
   const result = await getAuthPostgresPool().query(`
     INSERT INTO rt_auth.verification (id, identifier, value, "expiresAt")
@@ -17,7 +18,7 @@ export async function sendRegistrationLink(email: string, origin: string) {
     WHERE NOT EXISTS (SELECT FROM rt_auth."user" WHERE email = $3 AND "emailVerified")
   `, [randomUUID(), key("email", token), email]);
   if (!result.rowCount) return;
-  const url = new URL("/verify-email", origin);
+  const url = new URL(buildingIntentHref("/verify-email", intent), origin);
   url.hash = new URLSearchParams({ token }).toString();
   await sendAuthMail({ kind: "verification", email, url: url.href });
 }

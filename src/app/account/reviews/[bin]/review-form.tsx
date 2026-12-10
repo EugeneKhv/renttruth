@@ -3,9 +3,9 @@
 import { useState, type FormEvent } from "react";
 import { reviewIndicators, reviewSteps, type ReviewEditor } from "@/lib/reviews";
 
-const primary = "min-h-11 rounded-xl bg-pine px-4 py-2 font-semibold text-white disabled:opacity-50";
-const secondary = "min-h-11 rounded-xl border border-line px-4 py-2 font-semibold text-pine disabled:opacity-50";
-const field = "block w-full rounded-xl border border-line bg-white px-3 py-2";
+const primary = "ui-primary";
+const secondary = "ui-secondary";
+const field = "ui-field";
 const skip = "Not applicable / Not sure";
 const warning = "Protect your privacy. Leave out apartment numbers, names, contact information, exact dates, and details that could identify you or someone else.";
 

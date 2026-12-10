@@ -3,10 +3,11 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { buildingIntentDestination, buildingIntentHref, type BuildingIntent } from "@/lib/building-intent";
 import { authRequest, sessionChangedEvent } from "./auth-client";
 
 type Mode = "sign-in" | "forgot-password" | "reset-password";
-const inputClass = "min-h-12 w-full rounded-lg border border-[#9baea0] bg-white px-3 text-ink";
+const inputClass = "ui-field";
 const linkClass = "inline-flex min-h-11 items-center text-sm font-semibold text-pine underline underline-offset-4";
 const action = {
   "sign-in": "Sign In",
@@ -14,7 +15,7 @@ const action = {
   "reset-password": "Reset password",
 };
 
-export default function AccountForm({ mode, reviewBin }: { mode: Mode; reviewBin?: string }) {
+export default function AccountForm({ mode, intent }: { mode: Mode; intent?: BuildingIntent }) {
   const router = useRouter();
   const resetting = mode === "reset-password";
   const signingIn = mode === "sign-in";
@@ -27,9 +28,9 @@ export default function AccountForm({ mode, reviewBin }: { mode: Mode; reviewBin
   useEffect(() => {
     if (resetting && window.location.hash) {
       token.current = new URLSearchParams(window.location.hash.slice(1)).get("token") ?? "";
-      window.history.replaceState(window.history.state, "", window.location.pathname);
+      window.history.replaceState(window.history.state, "", buildingIntentHref("/reset-password", intent));
     }
-  }, [resetting]);
+  }, [resetting, intent]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -54,7 +55,7 @@ export default function AccountForm({ mode, reviewBin }: { mode: Mode; reviewBin
       ? await authRequest(challenge === "totp" ? "sign-in-totp" : "sign-in-backup",
         { code: String(data.get("code") ?? "").trim() })
       : await authRequest(mode, resetting ? { token: token.current, password, passwordConfirmation }
-        : signingIn ? { email, password } : { email });
+        : signingIn ? { email, password } : { email, ...(intent && { [intent.kind]: intent.bin }) });
     setResult(response);
     setPending(false);
     if (response.ok) {
@@ -68,7 +69,7 @@ export default function AccountForm({ mode, reviewBin }: { mode: Mode; reviewBin
         token.current = "";
         window.dispatchEvent(new Event(sessionChangedEvent));
       }
-      if (signingIn) router.push(reviewBin ? "/account/reviews/" + reviewBin : "/");
+      if (signingIn) router.push(intent ? buildingIntentDestination(intent) : "/");
     }
   }
 
@@ -100,13 +101,13 @@ export default function AccountForm({ mode, reviewBin }: { mode: Mode; reviewBin
               autoComplete="new-password" className={inputClass} minLength={15} maxLength={128} required />
           </div>}
           <button type="submit" disabled={pending}
-            className="min-h-12 rounded-lg bg-pine px-5 font-semibold text-white hover:bg-[#225941] disabled:opacity-65">
+            className="ui-primary">
             {pending ? "Please wait…" : challenge ? "Verify code" : action[mode]}
           </button>
         </form>
       )}
       <div role="status" className="mt-3 text-sm text-ink">
-        {result && <p className="rounded-lg border border-line bg-mint p-3">{result.message}</p>}
+        {result && <p className="ui-notice">{result.message}</p>}
       </div>
       <div className="mt-3 flex flex-wrap gap-x-4">
         {challenge ? <>
@@ -117,11 +118,11 @@ export default function AccountForm({ mode, reviewBin }: { mode: Mode; reviewBin
           <button type="button" disabled={pending} className={linkClass}
             onClick={() => { setResult(null); setChallenge(null); }}>Start over</button>
         </> : signingIn ? <>
-          <Link href="/forgot-password" className={linkClass}>Forgot your password?</Link>
-          <Link href="/sign-up" className={linkClass}>Registration and email options</Link>
+          <Link href={buildingIntentHref("/forgot-password", intent)} className={linkClass}>Forgot your password?</Link>
+          <Link href={buildingIntentHref("/sign-up", intent)} className={linkClass}>Create an account</Link>
         </> : <>
-          <Link href="/sign-in" className={linkClass}>Back to sign in</Link>
-          {resetting && !result?.ok && <Link href="/forgot-password" className={linkClass}>Request a new link</Link>}
+          <Link href={buildingIntentHref("/sign-in", intent)} className={linkClass}>Back to sign in</Link>
+          {resetting && !result?.ok && <Link href={buildingIntentHref("/forgot-password", intent)} className={linkClass}>Request a new link</Link>}
         </>}
       </div>
     </>

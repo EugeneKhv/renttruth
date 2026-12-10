@@ -2,11 +2,19 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getCatalogBuildingProfile } from "@/lib/server/building-catalog-profile";
 import { binId } from "@/lib/nyc-search";
-import { Suspense } from "react";
+import { cache, Suspense } from "react";
 import { ResidentFeedback } from "./resident-feedback";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+const loadProfile = cache(getCatalogBuildingProfile);
+
+export async function generateMetadata({ params }: PageProps<"/buildings/[bin]">) {
+  const { bin } = await params;
+  const profile = await loadProfile(bin);
+  return { title: profile?.kind === "building" && profile.primaryAddress
+    ? profile.primaryAddress + " | RentTruth" : "Building profile | RentTruth" };
+}
 
 export default async function BuildingPage({ params, searchParams }: PageProps<"/buildings/[bin]">) {
   const [{ bin }, query] = await Promise.all([params, searchParams]);
@@ -14,39 +22,47 @@ export default async function BuildingPage({ params, searchParams }: PageProps<"
   const page = typeof query.reviewPage === "string" && /^[1-9]\d{0,4}$/.test(query.reviewPage)
     ? Math.min(10000, Number(query.reviewPage)) : 1;
 
-  const building = await getCatalogBuildingProfile(bin);
+  const building = await loadProfile(bin);
   if (building === null || building.kind === "invalid") notFound();
+  const otherAddresses = building.kind === "building"
+    ? building.addresses.filter(address => address !== building.primaryAddress) : [];
 
   return (
-    <main className="frame max-w-3xl py-9 sm:py-14">
-      <Link href="/" className="text-sm font-semibold text-pine underline underline-offset-4">Back to RentTruth search</Link>
+    <main id="main-content" tabIndex={-1} className="frame max-w-3xl py-9 sm:py-14">
+      <Link href="/#building-address" className="text-sm font-semibold text-pine underline underline-offset-4">Back to RentTruth search</Link>
       {building.kind === "unavailable" ? (
-        <div className="mt-7 rounded-2xl border border-line p-6">
-          <h1 className="display text-3xl">Building details unavailable</h1>
+        <section aria-labelledby="catalog-unavailable" className="mt-7 ui-card p-6">
+          <h1 id="catalog-unavailable" className="display text-3xl">Building details unavailable</h1>
           <p className="mt-3 text-muted">
             The building catalog is temporarily unavailable. Please try again later.
           </p>
-        </div>
+        </section>
       ) : (
         <>
           <h1 className="display mt-7 text-4xl tracking-tight sm:text-5xl">
             {building.primaryAddress ?? `Building BIN ${building.bin}`}
           </h1>
-          {building.addresses.length > 0 && (
+          {otherAddresses.length > 0 && (
             <p className="mt-3 text-sm text-muted">
               {building.primaryAddress ? "Other recorded addresses: " : "Recorded addresses: "}
-              {building.addresses.filter((address) => address !== building.primaryAddress).join("; ") ||
-                (building.primaryAddress ? "" : building.addresses[0])}
+              {otherAddresses.join("; ")}
             </p>
           )}
-          <div className="mt-4 flex flex-wrap gap-3">
+          <div className="mt-5 flex flex-wrap gap-3">
             <Link href={"/account/reviews/" + building.bin} prefetch={false}
-              className="inline-flex min-h-11 items-center rounded-xl bg-pine px-4 font-semibold text-white">Write a review</Link>
+              className="ui-primary">Write a review</Link>
             <Link href={"/account/verifications?bin=" + building.bin} prefetch={false}
-              className="inline-flex min-h-11 items-center rounded-xl border border-line px-4 font-semibold text-pine">Verify residency</Link>
+              className="ui-secondary">Verify residency</Link>
           </div>
-          <section aria-labelledby="building-record" className="mt-8 rounded-2xl border border-line bg-white p-5 sm:p-7">
-            <h2 id="building-record" className="display text-2xl">Official building details</h2>
+          <nav aria-label="On this building page" className="mt-3 flex flex-wrap gap-x-5 text-sm font-semibold text-pine">
+            <a href="#resident-reviews" className="inline-flex min-h-11 items-center underline">Read resident reviews</a>
+            <a href="#building-record" className="inline-flex min-h-11 items-center underline">Official building details</a>
+          </nav>
+          <Suspense fallback={<p id="resident-reviews" role="status" className="mt-6 text-muted">Loading resident reviews and ratings…</p>}>
+            <ResidentFeedback bin={building.bin} page={page} />
+          </Suspense>
+          <section aria-labelledby="building-record" className="mt-8 ui-card p-5 sm:p-7">
+            <h2 id="building-record" className="display scroll-mt-4 text-2xl">Official building details</h2>
             <dl className="mt-4 grid gap-x-6 gap-y-4 sm:grid-cols-2">
               {[
                 ["Building Identification Number (BIN)", building.bin],
@@ -68,9 +84,6 @@ export default async function BuildingPage({ params, searchParams }: PageProps<"
               ))}
             </dl>
           </section>
-          <Suspense fallback={<p role="status" className="mt-8 text-muted">Loading resident reviews and ratings…</p>}>
-            <ResidentFeedback bin={building.bin} page={page} />
-          </Suspense>
           <section aria-labelledby="sources" className="mt-7">
             <h2 id="sources" className="display text-2xl">Data sources</h2>
             {building.sources.length ? (

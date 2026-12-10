@@ -3,6 +3,8 @@ import { residencyUploadsAllowed } from "@/lib/server/residency";
 import AccountPage from "../../account-page";
 import VerificationPanel from "../verification-panel";
 
+export const metadata = { title: "Assigned residency checks | RentTruth" };
+
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 

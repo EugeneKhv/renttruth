@@ -9,6 +9,8 @@ import { moderationReasons, moderationStatuses } from "@/lib/review-moderation";
 import AccountPage from "../../account-page";
 import WithdrawReview from "./withdraw-review";
 
+export const metadata = { title: "My reviews | RentTruth" };
+
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -20,7 +22,7 @@ export default async function MyReviews() {
     listMyReviews(session.session.id).catch(() => null),
     listMyCasework(session.session.id).catch(() => null),
   ]);
-  return <AccountPage title="My Reviews">
+  return <AccountPage title="My Reviews" accountSection="/account/reviews">
     <h2 className="display mt-5 text-xl">Drafts</h2>
     {drafts === null ? <p className="mt-5">Drafts are temporarily unavailable.</p>
       : drafts.length ? <ul className="mt-5 space-y-3">

@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import AccountNavigation from "./account-navigation";
+import AccountNavigation, { SiteFooter } from "./account-navigation";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -9,10 +9,12 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className="antialiased">
-      <body>
+    <html lang="en-US" className="antialiased">
+      <body id="page-top">
+        <a href="#main-content" className="skip-link">Skip to main content</a>
         <AccountNavigation />
         {children}
+        <SiteFooter />
       </body>
     </html>
   );

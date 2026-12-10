@@ -26,8 +26,8 @@ const sources: Record<string, string> = { account: "Account", operator: "Operato
 const timeFormat = new Intl.DateTimeFormat("en-US", {
   timeZone: "UTC", dateStyle: "medium", timeStyle: "medium",
 });
-const input = "min-h-11 w-full rounded-lg border border-line px-3";
-const button = "min-h-11 rounded-lg bg-pine px-4 py-2 font-semibold text-white disabled:opacity-60";
+const input = "ui-field";
+const button = "ui-primary";
 
 export default function SecurityAudit({ canResume }: { canResume: boolean }) {
   const [state, setState] = useState<AuditState>(canResume ? "ready" : "confirm");
@@ -143,15 +143,15 @@ export default function SecurityAudit({ canResume }: { canResume: boolean }) {
     {(state === "ready" || state === "error") &&
       <button type="button" className={button} onClick={openAudit}>{state === "error" ? "Try again" : "View recent events"}</button>}
     {state === "visible" && (events.length === 0 ? <p role="status">No security events to display.</p> :
-      <table className="w-full table-fixed text-left">
+      <table className="ui-table">
         <caption className="sr-only">Recent security events</caption>
-        <thead className="border-b border-line">
+        <thead className="border-b border-line bg-mint">
           <tr><th scope="col" className="w-[37%] px-2 py-2">Time (UTC)</th>
             <th scope="col" className="px-2 py-2">Action</th>
             <th scope="col" className="w-[25%] px-2 py-2">Source</th></tr>
         </thead>
         <tbody>
-          {events.map((event, index) => <tr key={index} className="border-b border-line align-top">
+          {events.map((event, index) => <tr key={index} className="border-b border-line align-top wrap-anywhere">
             <td className="px-2 py-2"><time dateTime={event.occurred_at}>{timeFormat.format(new Date(event.occurred_at))}</time></td>
             <td className="px-2 py-2">{Object.hasOwn(labels, event.action) ? labels[event.action] : "Security event"}</td>
             <td className="px-2 py-2">{Object.hasOwn(sources, event.actor_source) ? sources[event.actor_source] : "Unknown source"}</td>

@@ -5,6 +5,7 @@ import { APIError, createAuthMiddleware } from "better-auth/api";
 import { twoFactor } from "better-auth/plugins";
 import { PostgresDialect } from "kysely";
 import type { Pool } from "pg";
+import { buildingIntentHref, readBuildingIntent } from "../building-intent.ts";
 import { requireAuthMailTransport, sendAuthMail } from "./auth-mail.ts";
 import { authSchema, getAuthPostgresPool } from "./auth-postgres.ts";
 
@@ -60,8 +61,12 @@ export function authOptions(pool: Pool, environment = authEnvironment()) {
       requireEmailVerification: true,
       resetPasswordTokenExpiresIn: 30 * 60,
       revokeSessionsOnPasswordReset: true,
-      sendResetPassword: ({ user, token }: { user: { email: string }; token: string }) =>
-        deliverLink("password-reset", "/reset-password", user.email, token),
+      sendResetPassword: ({ user, token, url }: { user: { email: string }; token: string; url: string }) => {
+        const callback = URL.parse(new URL(url).searchParams.get("callbackURL") ?? "");
+        const intent = callback?.origin === environment.origin && callback.pathname === "/reset-password"
+          ? readBuildingIntent(Object.fromEntries(callback.searchParams)) : undefined;
+        return deliverLink("password-reset", buildingIntentHref("/reset-password", intent), user.email, token);
+      },
     },
     emailVerification: {
       sendOnSignUp: true,

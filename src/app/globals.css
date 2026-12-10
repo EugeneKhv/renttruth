@@ -6,8 +6,37 @@
   --color-pine: #174633;
   --color-muted: #394f44;
   --color-line: #dde2d8;
+  --color-control: #778d80;
   --color-mint: #e9f2e8;
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+@utility ui-action {
+  @apply inline-flex min-h-11 items-center justify-center rounded-xl px-4 py-2 text-center font-semibold disabled:opacity-60;
+}
+
+@utility ui-primary {
+  @apply ui-action bg-pine text-white hover:bg-[#225941];
+}
+
+@utility ui-secondary {
+  @apply ui-action border border-control bg-white text-pine hover:bg-mint;
+}
+
+@utility ui-field {
+  @apply block min-h-11 w-full min-w-0 rounded-lg border border-control bg-white px-3 py-2 text-ink placeholder:text-muted;
+}
+
+@utility ui-card {
+  @apply min-w-0 rounded-2xl border border-line bg-white;
+}
+
+@utility ui-notice {
+  @apply rounded-xl border border-line bg-mint p-3 text-sm text-ink;
+}
+
+@utility ui-table {
+  @apply w-full table-fixed text-left;
 }
 
 body {
@@ -29,6 +58,19 @@ body {
 :focus-visible {
   outline: 2px solid #377755;
   outline-offset: 3px;
+}
+
+.skip-link {
+  @apply sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-pine focus:px-4 focus:py-2 focus:font-semibold focus:text-white;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 @media (min-width: 640px) {

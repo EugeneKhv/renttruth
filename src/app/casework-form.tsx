@@ -35,8 +35,8 @@ export default function CaseworkForm({ operation, target, kind, button, children
   }
   return <form className="space-y-3" onSubmit={submit}>
     {children}
-    <button type="submit" className="min-h-11 rounded-lg bg-pine px-4 font-semibold text-white disabled:opacity-60"
+    <button type="submit" className="ui-primary"
       disabled={pending || completed}>{pending ? "Sending…" : button}</button>
-    {message && <p role="status" className="text-sm">{message}</p>}
+    {message && <p role="status" className="ui-notice">{message}</p>}
   </form>;
 }

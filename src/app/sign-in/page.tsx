@@ -1,16 +1,15 @@
 import type { Metadata } from "next";
 import AccountForm from "../account-form";
 import AccountPage from "../account-page";
-import { binId } from "@/lib/nyc-search";
+import { readBuildingIntent } from "@/lib/building-intent";
 
 export const metadata: Metadata = { title: "Sign In | RentTruth", referrer: "no-referrer" };
 
 export default async function SignInPage({ searchParams }: PageProps<"/sign-in">) {
-  const requested = (await searchParams).review;
-  const reviewBin = typeof requested === "string" ? binId(requested) ?? undefined : undefined;
+  const intent = readBuildingIntent(await searchParams);
   return (
     <AccountPage title="Sign in to RentTruth">
-      <AccountForm mode="sign-in" reviewBin={reviewBin} />
+      <AccountForm mode="sign-in" intent={intent} />
     </AccountPage>
   );
 }

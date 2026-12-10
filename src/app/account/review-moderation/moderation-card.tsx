@@ -5,8 +5,8 @@ import { useRouter } from "next/navigation";
 import { moderationReasons, moderationStatuses, type ModerationEvent, type ModerationItem } from "@/lib/review-moderation";
 import { reviewIndicators } from "@/lib/reviews";
 
-const field = "block w-full rounded-xl border border-line bg-white px-3 py-2";
-const button = "min-h-11 rounded-xl border border-line px-3 py-2 font-semibold text-pine disabled:opacity-50";
+const field = "ui-field";
+const button = "ui-secondary";
 
 function send(operation: string, data: object) {
   return fetch("/api/reviews/" + operation, { method: "POST", cache: "no-store",

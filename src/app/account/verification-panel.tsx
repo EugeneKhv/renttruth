@@ -4,9 +4,9 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { connections, documents, reasons, stages, type Verification } from "@/lib/residency";
 
-const field = "block w-full rounded-xl border border-line bg-white px-3 py-2";
-const button = "min-h-11 rounded-xl bg-pine px-4 py-2 font-semibold text-white disabled:opacity-50";
-const secondary = "min-h-11 rounded-xl border border-line px-4 py-2 font-semibold text-pine disabled:opacity-50";
+const field = "ui-field";
+const button = "ui-primary";
+const secondary = "ui-secondary";
 const outcomes = {
   approved: "Approve", needs_more: "Request more evidence", refused: "Decline", suspended: "Suspend", revoked: "Revoke",
 };
@@ -94,10 +94,10 @@ export default function VerificationPanel({ bin, address, staff = false, uploads
 
   return <div className="mt-6 space-y-5 text-sm">
     <p className="text-muted">{staff ? "Only checks assigned to your staff account appear here." : "Your applications and files are private."}</p>
-    {!uploadsEnabled && <p className="rounded-xl border border-line bg-paper p-3">Document handling is temporarily unavailable.</p>}
+    {!uploadsEnabled && <p className="ui-notice">Document handling is temporarily unavailable.</p>}
     <p role="status" className="text-pine">{notice || (loading ? "Loading applications..." : "")}</p>
     {!staff && bin && !loading && !cases.some(item => item.bin === bin) && (
-      <form onSubmit={start} className="space-y-3 rounded-xl border border-line p-4">
+      <form onSubmit={start} className="ui-card space-y-3 p-4">
         <h2 className="display text-xl">{address || "Selected building"}</h2>
         <label className="block">Residence status
           <select className={field} value={resident} onChange={event => setResident(event.target.value)}>
@@ -125,11 +125,15 @@ export default function VerificationPanel({ bin, address, staff = false, uploads
     {!cases.length && !loading && (!bin || staff) && <p className="text-muted">{staff ? "No assigned checks." : "No applications yet. Choose a building to start."}</p>}
     {cases.map(item => {
       const draft = !staff && ["draft", "needs_more"].includes(item.stage);
-      return <article key={item.id} className="space-y-3 rounded-xl border border-line p-4">
+      return <article key={item.id} className="ui-card space-y-3 p-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="display text-xl">{stages[item.stage]}{item.kind === "appeal" ? " (appeal)" : ""}</h2>
-          {item.bin && <Link href={"/buildings/" + item.bin} className="text-pine underline">View building</Link>}
+          {item.bin && <Link href={"/buildings/" + item.bin} className="text-pine underline">View building (BIN {item.bin})</Link>}
         </div>
+        {!staff && item.bin && item.stage === "approved" &&
+          <Link href={"/account/reviews/" + item.bin} className="inline-block font-semibold text-pine underline">
+            Write or edit your review
+          </Link>}
         <p className="text-muted">{documents[item.document_kind]} / {item.resident_kind === "former" ? "Former resident" : "Current resident"}</p>
         {staff && <p className="text-muted">{connections[item.linkage]}{item.departure && " Move-out date: " + item.departure}</p>}
         {item.reason && <p>{reasons[item.reason]}</p>}

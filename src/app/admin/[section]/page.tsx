@@ -11,6 +11,12 @@ import StaffDirectory from "../staff-directory";
 import ResidencyAssignments from "../residency-assignments";
 import SystemHealth from "../system-health";
 
+export async function generateMetadata({ params }: PageProps<"/admin/[section]">) {
+  const { section } = await params;
+  const title = adminSections.find(item => item.slug === section)?.title ?? "Administration";
+  return { title: title + " | RentTruth" };
+}
+
 export default async function AdminSection({ params, searchParams }: PageProps<"/admin/[section]">) {
   const { section } = await params;
   const current = adminSections.find(item => item.slug === section);
