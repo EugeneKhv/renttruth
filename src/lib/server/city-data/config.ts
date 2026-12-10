@@ -1,0 +1,31 @@
+// Environment parsing, separate from the wiring so that it can be tested.
+import { sourcePolicies } from "./registry.ts";
+
+function list(value: string | undefined) {
+  return new Set((value ?? "").split(",").map(item => item.trim()).filter(Boolean));
+}
+
+export function readCityDataConfig(environment: Record<string, string | undefined>) {
+  const disabled = list(environment.RENTTRUTH_CITY_CACHE_DISABLED_SOURCES);
+  const permitted = list(environment.RENTTRUTH_CITY_CACHE_UNVERIFIED_SOURCES);
+  const daily = Number(environment.RENTTRUTH_CITY_DAILY_REQUESTS);
+  let origin: string | null = null;
+  try {
+    origin = environment.BETTER_AUTH_URL ? new URL(environment.BETTER_AUTH_URL).origin : null;
+  } catch {
+    origin = null;
+  }
+  return {
+    /** No block is served unless it is listed here. */
+    enabledBlocks: list(environment.RENTTRUTH_CITY_BLOCKS),
+    appToken: environment.RENTTRUTH_SOCRATA_APP_TOKEN?.trim() || undefined,
+    cacheDatabaseUrl: environment.RENTTRUTH_CITY_CACHE_DATABASE_URL?.trim() || undefined,
+    requestsPerDay: Number.isSafeInteger(daily) && daily > 0 ? daily : 20_000,
+    origin,
+    cacheAllowed(sourceId: string) {
+      const policy = sourcePolicies[sourceId];
+      if (!policy || disabled.has(sourceId)) return false;
+      return policy.cache === "confirmed" || permitted.has(sourceId);
+    },
+  };
+}
