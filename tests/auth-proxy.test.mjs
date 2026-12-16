@@ -14,7 +14,7 @@ const nginx = process.env.RENTTRUTH_TEST_NGINX;
 
 test("nginx auth policies separate mail, credentials, and account traffic", () => {
   for (const zone of ["rt_auth_mail", "rt_auth_credential", "rt_auth_account"]) {
-    assert.match(config, new RegExp(`limit_req_zone \\$binary_remote_addr zone=${zone}:`));
+    assert.match(config, new RegExp(`limit_req_zone \\$rt_client zone=${zone}:`));
     assert.match(config, new RegExp(`limit_req zone=${zone} burst=`));
   }
   assert.match(config, /proxy_set_header X-Forwarded-For \$remote_addr;/);
@@ -45,7 +45,9 @@ test("nginx enforces the socket-IP limit and leaves other auth zones available",
 
     const cert = process.env.RENTTRUTH_TEST_NGINX_CERT.replaceAll("\\", "/");
     const key = process.env.RENTTRUTH_TEST_NGINX_KEY.replaceAll("\\", "/");
-    const serverConfig = config.replace("listen 443 ssl", `listen 127.0.0.1:${proxyPort} ssl`)
+    const serverConfig = config.replace(/server \{\s+listen 80;[\s\S]*?\n\}\n/, "")
+      .replace("access_log /var/log/nginx/renttruth.access.log rt_security;", "access_log off;")
+      .replace("listen 443 ssl", `listen 127.0.0.1:${proxyPort} ssl`)
       .replaceAll("127.0.0.1:3000", `127.0.0.1:${backend.address().port}`)
       .replace("/etc/ssl/renttruth/fullchain.pem", `"${cert}"`)
       .replace("/etc/ssl/renttruth/privkey.pem", `"${key}"`);

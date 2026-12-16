@@ -8,6 +8,7 @@ import { binId } from "../nyc-search.ts";
 import { boundedBody } from "./request-body.ts";
 import { documents, connections, reasons } from "../residency.ts";
 import { residencyUploadsAllowed } from "./evidence-gate.ts";
+import { createScannerProbe } from "./evidence-processing.ts";
 import type { QueueMetric } from "./monitoring-types";
 
 export { residencyUploadsAllowed };
@@ -38,7 +39,10 @@ function files() {
   return evidence;
 }
 
-const dependencies = { session: readAccountSession, pool, files, uploadsAllowed: residencyUploadsAllowed };
+const scannerReady = createScannerProbe(
+  process.env.RENTTRUTH_EVIDENCE_CLAMD_SOCKET ?? "/run/clamav/clamd.ctl", process.env.RENTTRUTH_EVIDENCE_SANITIZER ?? "",
+);
+const dependencies = { session: readAccountSession, pool, files, uploadsAllowed: residencyUploadsAllowed, scannerReady };
 type Dependencies = typeof dependencies;
 
 function json(status: number, message: string, extra?: object) {
@@ -71,6 +75,10 @@ export async function residencyRequest(request: Request, operation: string, test
     }
     if (["upload", "download", "discard"].includes(operation) && !deps.uploadsAllowed()) {
       if (operation === "download") await recordDownloadDenial(deps, sessionId, "file_operations_disabled");
+      return json(503, "Document handling is temporarily unavailable.");
+    }
+    // Before anything is read: a scanner that is not ready means the visitor learns it now, not after a 10 MB upload.
+    if (operation === "upload" && !await (deps.scannerReady?.() ?? true)) {
       return json(503, "Document handling is temporarily unavailable.");
     }
     const db = deps.pool(staff);

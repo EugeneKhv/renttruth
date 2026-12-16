@@ -335,7 +335,8 @@ test("IPv6 clients are limited per /64", () => {
   assert.equal(clientNetwork("2001:db8::1"), "2001:db8:0:0::/64");
   assert.notEqual(clientNetwork("2001:db8:1:2::1"), clientNetwork("2001:db8:1:3::1"));
   assert.equal(clientNetwork("203.0.113.5"), "203.0.113.5");
-  assert.equal(clientNetwork("::ffff:203.0.113.5"), "::ffff:203.0.113.5");
+  assert.equal(clientNetwork("::ffff:203.0.113.5"), "203.0.113.5");
+  assert.equal(clientNetwork("64:ff9b::203.0.113.5"), "64:ff9b:0:0::/64");
 });
 
 test("personal data and raw source responses never reach the cache, logs or answers", async () => {

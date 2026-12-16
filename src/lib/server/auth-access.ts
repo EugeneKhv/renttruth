@@ -40,13 +40,14 @@ export async function accountPolicy(userId: string, sessionId: string) {
 }
 
 export async function signInPolicy(email: string) {
-  const result = await getAuthPostgresPool().query<{ allowed: boolean; backupAllowed: boolean }>(`
+  const result = await getAuthPostgresPool().query<{ allowed: boolean; backupAllowed: boolean; staff: boolean }>(`
     SELECT p.status = 'active' AND (p.role = 'user' OR coalesce(u."twoFactorEnabled", false)) AS allowed,
-      p.role = 'user' AND coalesce(f."backupCodes" <> 'revoked-after-restore', false) AS "backupAllowed"
+      p.role = 'user' AND coalesce(f."backupCodes" <> 'revoked-after-restore', false) AS "backupAllowed",
+      coalesce(p.role <> 'user', false) AS staff
     FROM rt_auth."user" u LEFT JOIN rt_access.principals p ON p.user_id = u.id
     LEFT JOIN rt_auth."twoFactor" f ON f."userId" = u.id WHERE u.email = $1
   `, [email]);
-  return result.rows[0] ?? { allowed: true, backupAllowed: false };
+  return result.rows[0] ?? { allowed: true, backupAllowed: false, staff: false };
 }
 
 export async function completeFactor(token: string, method: "totp" | "backup") {

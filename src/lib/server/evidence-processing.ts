@@ -2,6 +2,7 @@ import "server-only";
 
 import { spawn } from "node:child_process";
 import { createConnection } from "node:net";
+import { access, constants } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { evidenceMaxBytes } from "./evidence-files.ts";
 
@@ -82,5 +83,40 @@ export function createEvidenceProcessor(socket: string, script: string): Evidenc
     if (evidenceFormat(contents) !== mediaType) throw new Error("Invalid sanitized evidence");
     await scan(socket, contents);
     return { mediaType, contents };
+  };
+}
+
+/**
+ * Readiness of the file scanner, checked before an upload is accepted so that the visitor is told at once and a
+ * 10 MB body is not read for nothing: ClamAV answers PING with PONG and the sanitizer script is executable.
+ * The answer is cached briefly (longer when ready) so that the probe itself cannot be used to load the scanner.
+ */
+export function createScannerProbe(socket: string, sanitizer: string, options: {
+  timeoutMs?: number; now?: () => number; ping?: (socket: string, timeoutMs: number) => Promise<boolean>;
+  executable?: (path: string) => Promise<boolean>;
+} = {}) {
+  const timeoutMs = options.timeoutMs ?? 1_500;
+  const now = options.now ?? Date.now;
+  const ping = options.ping ?? ((path: string, wait: number) => new Promise<boolean>(resolve => {
+    const client = createConnection({ path });
+    let answer = "";
+    const finish = (ok: boolean) => { clearTimeout(timer); client.destroy(); resolve(ok); };
+    const timer = setTimeout(() => finish(false), wait);
+    client.once("connect", () => client.write("zPING\0"));
+    client.on("data", chunk => { answer += chunk.toString("ascii"); if (answer.length >= 5) finish(answer.startsWith("PONG")); });
+    client.once("error", () => finish(false));
+    client.once("close", () => finish(answer.startsWith("PONG")));
+  }));
+  const executable = options.executable ?? (path => access(path, constants.X_OK).then(() => true, () => false));
+  let cached: { ready: boolean; until: number } | undefined;
+  let running: Promise<boolean> | undefined;
+  return async function scannerReady() {
+    if (cached && cached.until > now()) return cached.ready;
+    running ??= (async () => {
+      const ready = isAbsolute(socket) && isAbsolute(sanitizer) && await executable(sanitizer) && await ping(socket, timeoutMs);
+      cached = { ready, until: now() + (ready ? 10_000 : 2_000) };
+      return ready;
+    })().finally(() => { running = undefined; });
+    return running;
   };
 }

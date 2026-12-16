@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { readdir, readFile, realpath } from "node:fs/promises";
 import { createServer as httpServer, request as httpRequest } from "node:http";
@@ -30,7 +30,7 @@ import { assertFinalUiAccessibility, checkFinalUi, checkPublicUi } from "./ui-ac
 
 // Next.js resolves this marker on the server. Allow only the auth modules
 // under test to resolve it when executing them directly in Node.js.
-const serverModules = new Set(["auth.ts", "auth-mail.ts", "auth-postgres.ts", "auth-http.ts", "auth-account.ts", "auth-access.ts", "auth-registration.ts", "residency.ts"].map(
+const serverModules = new Set(["auth.ts", "auth-mail.ts", "auth-postgres.ts", "auth-http.ts", "auth-account.ts", "auth-access.ts", "auth-registration.ts", "residency.ts", "evidence-processing.ts", "evidence-files.ts", "evidence-gate.ts"].map(
   name => new URL(`../src/lib/server/${name}`, import.meta.url).href,
 ));
 const hook = registerHooks({
@@ -46,6 +46,7 @@ const { authOptions, getAuth } = await import("../src/lib/server/auth.ts");
 const { sendAuthMail, takeTestAuthMail } = await import("../src/lib/server/auth-mail.ts");
 const { createAuthPostgresPool, getAuthPostgresPool, getAuthLockPool } = await import("../src/lib/server/auth-postgres.ts");
 const { handleAuthRequest } = await import("../src/lib/server/auth-http.ts");
+const { purposeDigest } = await import("../src/lib/server/auth-keys.ts");
 const { readAccountSession } = await import("../src/lib/server/auth-account.ts");
 const { residencyRequest } = await import("../src/lib/server/residency.ts");
 const { evidencePool, evidenceService } = await import("../src/lib/server/evidence.ts");
@@ -297,8 +298,11 @@ test("PostgreSQL 18.6 auth migration, role isolation and Better Auth integration
       WHERE key = $1`, [key, count]);
     assert.equal(result.rowCount, 1);
   }
+  // The application derives one key per purpose with HKDF (src/lib/server/auth-keys.ts); "registration-email" is the address purpose.
   function quotaHash(value) {
-    return createHmac("sha256", process.env.BETTER_AUTH_SECRET).update(value).digest("hex");
+    const split = value.indexOf(":");
+    const purpose = value.slice(0, split);
+    return purposeDigest(process.env.BETTER_AUTH_SECRET, purpose === "registration-email" ? "address-email" : purpose, value.slice(split + 1));
   }
   const catalog = new Client({ connectionString: loginUrl("catalog_test_login") });
   await catalog.connect();

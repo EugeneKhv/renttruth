@@ -1,6 +1,6 @@
 import "server-only";
 
-import { createHmac } from "node:crypto";
+import { purposeDigest } from "./auth-keys.ts";
 import { accountPolicy } from "./auth-access.ts";
 import { getAuth } from "./auth.ts";
 import { getAuthLockPool, getAuthPostgresPool } from "./auth-postgres.ts";
@@ -51,7 +51,7 @@ export async function recordSessionActivity(sessionId: string) {
 }
 
 export function opaqueAccountKey(secret: string, purpose: string, value: string) {
-  return createHmac("sha256", secret).update(purpose + ":" + value).digest("hex");
+  return purposeDigest(secret, purpose, value);
 }
 
 type AccountSession = NonNullable<Awaited<ReturnType<typeof readAccountSession>>>;

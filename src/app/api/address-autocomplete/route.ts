@@ -1,8 +1,10 @@
 import { autocompleteBuildingAddresses } from "@/lib/server/building-catalog-address-autocomplete";
+import { clientKeyOrNull } from "@/lib/server/client-address";
+import { createClientGate } from "@/lib/server/client-gate";
 import type { AddressAutocompleteResult } from "@/lib/server/catalog-address-autocomplete-core";
 
-let activeRequests = 0;
-const MAX_ACTIVE_REQUESTS = 8;
+// Eight shared slots; one network may hold three of them and type 300 times a minute (fast typing, shared networks).
+const gate = createClientGate({ slots: 8, perClientSlots: 3, perMinute: 300 });
 const MAX_BODY_BYTES = 512;
 const MAX_BODY_READ_MS = 3_000;
 
@@ -89,11 +91,12 @@ async function readJsonBody(request: Request): Promise<JsonBodyResult> {
 
 export async function POST(request: Request) {
   const headers = { "Cache-Control": "no-store" };
-  if (activeRequests >= MAX_ACTIVE_REQUESTS) {
-    return Response.json({ kind: "busy" }, { status: 429, headers: { ...headers, "Retry-After": "2" } });
+  const entry = gate.enter(clientKeyOrNull(request, "autocomplete:"));
+  if (!entry.ok) {
+    return Response.json({ kind: entry.reason === "busy" ? "busy" : "limited" }, {
+      status: 429, headers: { ...headers, "Retry-After": String(entry.retryAfter) },
+    });
   }
-
-  activeRequests += 1;
   try {
     const parsedBody = await readJsonBody(request);
     if (parsedBody.kind === "timeout") {
@@ -112,6 +115,6 @@ export async function POST(request: Request) {
     const status = result.kind === "invalid" ? 400 : result.kind === "unavailable" ? 503 : 200;
     return Response.json(result, { status, headers });
   } finally {
-    activeRequests -= 1;
+    entry.release();
   }
 }

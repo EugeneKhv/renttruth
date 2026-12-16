@@ -1,6 +1,5 @@
 import "server-only";
 
-import { createHmac } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { setTimeout } from "node:timers/promises";
 import { APIError } from "better-auth/api";
@@ -11,7 +10,11 @@ import {
 } from "./auth-account.ts";
 import { authEnvironment, getAuth } from "./auth.ts";
 import { completeFactor, endFactorSessions, signInPolicy } from "./auth-access.ts";
-import { requireAuthMailTransport } from "./auth-mail.ts";
+import { MailDeliveryError, requireAuthMailTransport } from "./auth-mail.ts";
+import { purposeDigest } from "./auth-keys.ts";
+import {
+  admitFactor, admitMail, admitMailAddress, admitSignInAttempt, admitSignInPool, authNetworkKey,
+} from "./auth-quota.ts";
 import { getAuthPostgresPool } from "./auth-postgres.ts";
 import { confirmRegistration, finishRegistration, sendRegistrationLink } from "./auth-registration.ts";
 
@@ -330,16 +333,17 @@ async function handleToken(operation: string, body: Record<string, unknown>) {
   }
 }
 
-async function handleSignIn(email: string, password: unknown, addressKey: string, userAgent: string | null) {
+async function handleSignIn(email: string, password: unknown, addressKey: string, userAgent: string | null, network: string | null) {
   if (!validPassword(password)) return reply(401, invalidCredentials);
-  if (!await takeQuota("account:sign-in", 600, accountWindowMs) ||
-      !await takeQuota(`account:sign-in:${addressKey}`, 6, accountWindowMs)) {
+  if (!await admitSignInAttempt(takeQuota, { network, account: addressKey })) {
     return reply(429, "Too many requests. Try again in a few minutes.", 300);
   }
   const start = performance.now();
   try {
     return await withAccountMutation(email, async () => {
       const policy = await signInPolicy(email);
+      // The shared pool depends on what the account is (staff have their own); an unknown address is anonymous.
+      if (!await admitSignInPool(takeQuota, policy.staff)) return reply(429, "Too many requests. Try again in a few minutes.", 300);
       if (!policy.allowed) return reply(401, invalidCredentials);
       const result = await getAuth().api.signInEmail({
         body: { email, password }, asResponse: true,
@@ -371,8 +375,9 @@ async function handleChallenge(operation: string, body: Record<string, unknown>,
     .filter(value => value.startsWith(name));
   if (entries.length !== 1 || entries[0].length > 512) return reply(401, failure);
   const key = opaqueAccountKey(secret, "factor-challenge", entries[0]);
-  if (!await takeQuota("account:factor-budget", 200, 60_000) ||
-      !await takeQuota(`account:factor:${key}`, 8, accountWindowMs)) return reply(429, "Too many attempts. Sign in again.", 300);
+  if (!await admitFactor(takeQuota, { network: authNetworkKey(request.headers, secret), challenge: key })) {
+    return reply(429, "Too many attempts. Sign in again.", 300);
+  }
   const headers = new Headers({ cookie: entries[0], "user-agent": browserName(request.headers.get("user-agent")) });
   // The challenge identity is intentionally opaque outside Better Auth.
   return withAccountMutation(null, async () => {
@@ -430,22 +435,23 @@ export async function handleAuthRequest(request: Request, operation: string) {
       return reply(400, "Enter a valid email address.");
     }
     const password = body.password;
-    const addressKey = createHmac("sha256", secret).update("registration-email:" + email).digest("hex");
-    if (signingIn) return await handleSignIn(email, password, addressKey, request.headers.get("user-agent"));
+    const addressKey = purposeDigest(secret, "address-email", email);
+    const network = authNetworkKey(request.headers, secret);
+    if (signingIn) return await handleSignIn(email, password, addressKey, request.headers.get("user-agent"), network);
 
     requireAuthMailTransport();
-    // Ignore all forwarded IP headers. A shared ceiling bounds work even
-    // when the caller controls many addresses or spoofs proxy headers.
-    const quotaKey = recovering ? "account:forgot-password" : "registration:email-delivery";
-    if (!await takeQuota(quotaKey, 150, accountWindowMs)) {
+    // The network comes from X-Real-IP, which nginx overwrites. If a caller could spoof it, the per-address limit
+    // and the shared pool below still hold; they do not depend on the header.
+    if (!await admitMail(takeQuota, recovering ? "recover" : "register", network)) {
       return reply(429, "Too many requests. Try again in a few minutes.", 300);
     }
 
     const start = performance.now();
     try {
-      const addressQuota = recovering ? "account:forgot-email" : "registration:email";
-      if (await takeQuota(`${addressQuota}:${addressKey}`, 3, accountWindowMs)) {
-        await withAccountMutation(email, async () => {
+      // The answer must not depend on whether a message was sent: an existing account sends nothing, a new one waits
+      // for the SMTP server. Delivery therefore runs against the response floor; a slow delivery finishes in the background.
+      const delivery = (await admitMailAddress(takeQuota, recovering ? "recover" : "register", addressKey))
+        ? withAccountMutation(email, async () => {
           if (recovering) {
             await getAuth().api.requestPasswordReset({
               body: { email, redirectTo: origin + buildingIntentHref("/reset-password", intent) },
@@ -453,11 +459,22 @@ export async function handleAuthRequest(request: Request, operation: string) {
           } else {
             await sendRegistrationLink(email, origin, intent);
           }
-        });
+        })
+        : Promise.resolve();
+      const settled = delivery.then(() => undefined, (failure: unknown) => ({ failure }));
+      const outcome = await Promise.race([settled, setTimeout(Math.max(0, responseFloorMs - (performance.now() - start))).then(() => "late" as const)]);
+      if (outcome === "late") {
+        void settled.then(late => { if (late) console.error("Authentication mail work failed after the response"); });
+      } else if (outcome) {
+        throw outcome.failure;
       }
     } catch (error) {
       // A concurrent sign-up can win the unique constraint after both
       // requests looked up the same address.
+      // A failed delivery looks the same as a sent message, so the answer cannot reveal whether an account exists.
+      if (error instanceof MailDeliveryError || (error as { cause?: unknown } | null)?.cause instanceof MailDeliveryError) {
+        return reply(202, recovering ? neutralRecovery : neutralVerification);
+      }
       if (!(error instanceof APIError) || error.statusCode >= 500) throw error;
       if (error.statusCode === 400) return reply(400, "Check the information and try again.");
     } finally {

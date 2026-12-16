@@ -1,18 +1,11 @@
 // HTTP behaviour of /api/buildings/[bin]/blocks/[block].
 // GET reads the cache only; POST may call the external source.
 import { createHash } from "node:crypto";
-import { isIPv6 } from "node:net";
+import { clientNetwork } from "../client-address.ts";
 import { WindowBudget } from "./limits.ts";
 import type { BlockService } from "./service.ts";
 
-export function clientNetwork(ip: string) {
-  if (!isIPv6(ip) || ip.includes(".")) return ip;
-  const [head, tail] = ip.split("%")[0].toLowerCase().split("::");
-  const left = head ? head.split(":") : [];
-  const right = tail ? tail.split(":") : [];
-  const groups = tail === undefined ? left : [...left, ...Array(8 - left.length - right.length).fill("0"), ...right];
-  return groups.slice(0, 4).map(group => parseInt(group, 16).toString(16)).join(":") + "::/64";
-}
+export { clientNetwork };
 
 export function createBlockApi(options: {
   service: BlockService;
