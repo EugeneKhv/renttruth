@@ -2,13 +2,14 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { LoadQueue, type QueueState } from "@/lib/load-queue";
-import { nyc311Labels, rodentResultLabels, vacateScopeLabels } from "@/lib/city-labels";
+import { crimeLabels, nyc311Labels, rodentResultLabels, vacateScopeLabels } from "@/lib/city-labels";
 import type { BlockEnvelope } from "@/lib/server/city-data/contract";
 import type { DobComplaints } from "@/lib/server/city-data/dob-complaints";
 import type { DobSource, DobViolations } from "@/lib/server/city-data/dob-violations";
 import type { RodentInspections } from "@/lib/server/city-data/dohmh-rodents";
 import type { HpdBedbugs } from "@/lib/server/city-data/hpd-bedbugs";
 import type { HpdVacateOrders, VacateOrder } from "@/lib/server/city-data/hpd-vacate";
+import type { NypdNeighborhoodCrime } from "@/lib/server/city-data/nypd-crime";
 import type { Nyc311 } from "@/lib/server/city-data/nyc311";
 import { day, Disclosure, number, Provenance, Table, useBlock } from "./housing-panel";
 
@@ -22,6 +23,7 @@ const sections = [
   { block: "nyc311-lot-requests", title: "311 service requests for the tax lot", action: "Show 311 requests" },
   { block: "dohmh-rodents", title: "Rodent inspections", action: "Show rodent inspections" },
   { block: "hpd-bedbugs", title: "Bedbug reports filed by the owner", action: "Show bedbug reports" },
+  { block: "nypd-neighborhood-crime", title: "Neighborhood Crime Statistics", action: "Show neighborhood statistics" },
 ] as const;
 
 /** At most this many sections load at once on one page; the others wait for their turn. */
@@ -80,7 +82,9 @@ function Section({ bin, section, initial, queue }: {
         : loading ? `Loading ${section.title}` : envelope?.data ? `${section.title} shown` : ""}</p>
       {failure && <p role="alert" className="mt-2 ui-notice">{failure}</p>}
       {envelope?.status === "not_applicable" && <p className="mt-2 text-sm text-muted">
-        These records cannot be matched to this building or tax lot with certainty.
+        {section.block === "nypd-neighborhood-crime"
+          ? "This building has no verified location, so no neighborhood statistics can be shown."
+          : "These records cannot be matched to this building or tax lot with certainty."}
       </p>}
       {envelope?.data != null && <>
         {envelope.status === "stale" && <p className="mt-2 ui-notice">
@@ -104,6 +108,7 @@ function Body({ block, envelope }: { block: string; envelope: BlockEnvelope }): 
     case "nyc311-lot-requests": return <Lot311 data={envelope.data as Nyc311} envelope={envelope} />;
     case "dohmh-rodents": return <Rodents data={envelope.data as RodentInspections} envelope={envelope} />;
     case "hpd-bedbugs": return <Bedbugs data={envelope.data as HpdBedbugs} />;
+    case "nypd-neighborhood-crime": return <NeighborhoodCrime data={envelope.data as NypdNeighborhoodCrime} />;
     default: return null;
   }
 }
@@ -291,5 +296,42 @@ function Bedbugs({ data }: { data: HpdBedbugs }) {
     {identity.excludedRecords > 0 && <p className="mt-2 text-sm text-muted">
       {number(identity.excludedRecords)} report(s) with an unverified HPD building ID are not shown.
     </p>}
+  </>;
+}
+
+function NeighborhoodCrime({ data }: { data: NypdNeighborhoodCrime }) {
+  // Bars are drawn from the published ranges only, from the upper end of the range.
+  const widest = Math.max(...data.categories.map(item => item.range.to + 1));
+  return <>
+    <p className="mt-2 text-sm text-muted">
+      Complaints reported to the NYPD within approximately {data.radiusMeters} meters of this building, from {day(data.period.from)} to {day(data.period.to)}
+      {" "}({data.period.months} whole months, by the date the complaint was reported). They describe the surrounding area, not this building.
+    </p>
+    <ul className="mt-3 grid gap-3" aria-label="Complaints per category">
+      {data.categories.map(({ category, range }) => {
+        const { label, hint } = crimeLabels[category] ?? { label: category, hint: "" };
+        return <li key={category}>
+          <div className="flex items-baseline justify-between gap-3">
+            <span className="font-semibold">{label}</span>
+            <span className="tabular-nums font-bold">{number(range.from)}–{number(range.to)}</span>
+          </div>
+          <div className="mt-1 h-3 rounded-full bg-line/50" aria-hidden="true">
+            <div className="h-3 rounded-full bg-pine" style={{ width: `${((range.to + 1) / widest) * 100}%` }} />
+          </div>
+          {hint && <p className="mt-1 text-xs text-muted">{hint}</p>}
+        </li>;
+      })}
+    </ul>
+    <Disclosure summary="What these numbers mean and do not mean">
+      <ul className="list-disc space-y-1 pl-5 text-sm text-muted">
+        <li>These are complaints made to the police, not convictions and not proof that a crime happened.</li>
+        <li>Complaints are counted by the date they were reported, which can be later than the date of the event.</li>
+        <li>NYPD publishes approximate midblock locations. Some complaints are placed at a police station or at a nearby street instead of the real place, so counts near a station can be too high. Such complaints cannot be reliably told apart and are not removed. Complaints without a usable location are not counted.</li>
+        <li>Complaints are not tied to any building, and the circle also covers parks, stations and business streets that many people pass through.</li>
+        <li>Numbers are not per resident or per visitor, so they cannot be used to compare areas of different size or traffic. They follow New York State law and are not comparable to FBI figures.</li>
+        <li>Only five categories are shown, as ranges of ten (for example 10–19), so a range never says whether the number is zero or small. Ranges lower the risk of identifying individual cases but do not remove it. NYPD revises its records, so figures can change.</li>
+        <li>No score or judgment is given. A low number does not mean the area is safe, and a high one does not mean it is dangerous.</li>
+      </ul>
+    </Disclosure>
   </>;
 }

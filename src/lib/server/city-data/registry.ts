@@ -6,6 +6,7 @@ import type { Gateway } from "./gateway.ts";
 import { createDobComplaintsAdapter, type DobComplaints } from "./dob-complaints.ts";
 import { createDobViolationsAdapter, type DobViolations } from "./dob-violations.ts";
 import { createDohmhRodentsAdapter, type RodentInspections } from "./dohmh-rodents.ts";
+import { createNypdCrimeAdapter, crimeCurrentDataset, crimeHistoricDataset, crimeRadiusMeters, type NypdNeighborhoodCrime } from "./nypd-crime.ts";
 import { createHpdBedbugsAdapter, type HpdBedbugs } from "./hpd-bedbugs.ts";
 import { createHpdVacateAdapter, type HpdVacateOrders } from "./hpd-vacate.ts";
 import { createNyc311Adapter, type Nyc311 } from "./nyc311.ts";
@@ -165,6 +166,16 @@ export function createBlockRegistry(dependencies: { gateway: Gateway; appToken?:
     adapter: createHpdBedbugsAdapter(dependencies),
   };
 
+  // Stage 5: neighbourhood statistics. Not cached (no cacheBasis); the radius and the period are fixed in the adapter.
+  const nypdCrime: BlockDefinition<NypdNeighborhoodCrime> = {
+    ...stage4, id: "nypd-neighborhood-crime", scope: "neighborhood", freshMs: 6 * hour,
+    source: source("nyc-open-data", [
+      dataset(crimeHistoricDataset, "NYPD Complaint Data Historic (NYPD)"),
+      dataset(crimeCurrentDataset, "NYPD Complaint Data Current (Year To Date) (NYPD)"),
+    ], `Complaints counted by the source API within ${crimeRadiusMeters} m of the building, per offense category and published only as ranges of ten; no exact counts, totals, locations or case details are kept.`),
+    adapter: createNypdCrimeAdapter(dependencies),
+  };
+
   return new Map<string, BlockDefinition>(
-    [hpdBuildingFacts, hpdViolations, hpdComplaints, dobViolations, dobComplaints, hpdVacate, nyc311, rodents, bedbugs].map(block => [block.id, block as BlockDefinition]));
+    [hpdBuildingFacts, hpdViolations, hpdComplaints, dobViolations, dobComplaints, hpdVacate, nyc311, rodents, bedbugs, nypdCrime].map(block => [block.id, block as BlockDefinition]));
 }

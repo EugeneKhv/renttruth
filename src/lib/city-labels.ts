@@ -25,3 +25,11 @@ export const rodentResultLabels: Record<string, string> = {
 };
 
 export const vacateScopeLabels = { entire_building: "Entire building", partial: "Part of the building", other: "Scope not recognized" } as const;
+
+export const crimeLabels: Record<string, { label: string; hint: string }> = {
+  assault: { label: "Assault", hint: "Felony assault and assault-related offenses (NYPD codes 106, 344)" },
+  robbery: { label: "Robbery", hint: "Taking property by force or threat (code 105)" },
+  burglary: { label: "Burglary", hint: "Unlawful entry to commit a crime (code 107)" },
+  larceny: { label: "Larceny", hint: "Grand and petit larceny, theft without force (codes 109, 341)" },
+  motor_vehicle_theft: { label: "Motor vehicle theft", hint: "Grand larceny of a motor vehicle (code 110)" },
+};
