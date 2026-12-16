@@ -4,6 +4,12 @@ import type { Gateway } from "./gateway.ts";
 
 export type SocrataHost = "data.cityofnewyork.us" | "data.ny.gov" | "health.data.ny.gov";
 
+/**
+ * One App Token per portal. A token is sent only to the portal it belongs to: a portal answers an unknown token with
+ * 403 "Invalid app_token", so a token must never travel to another host. A portal without a token works without one.
+ */
+export type SocrataTokens = Partial<Record<SocrataHost, string>>;
+
 export type SocrataQuery = {
   select: string;
   where: string;
@@ -67,7 +73,7 @@ export function querySocrata<Item>(
     urlRows?: number;
     shareMs?: number;
   },
-  dependencies: { gateway: Gateway; appToken?: string },
+  dependencies: { gateway: Gateway; appTokens?: SocrataTokens },
   signal: AbortSignal,
 ): Promise<{ items: Item[]; complete: boolean; sourceUpdatedAt: string | null }> {
   const { query, maxRows } = request;
@@ -81,7 +87,8 @@ export function querySocrata<Item>(
   url.searchParams.set("$limit", String(Math.max(maxRows, request.urlRows ?? 0) + 1));
 
   const headers: Record<string, string> = { Accept: "application/json" };
-  if (dependencies.appToken) headers["X-App-Token"] = dependencies.appToken;
+  const token = dependencies.appTokens?.[request.host];
+  if (token && url.hostname === request.host) headers["X-App-Token"] = token;
 
   return dependencies.gateway.getJson(request.sourceId, url, headers, signal, ({ body, lastModified }) => {
     if (!Array.isArray(body)) throw new SourceError("schema");
@@ -95,7 +102,7 @@ export function querySocrata<Item>(
 
 export function createSocrataAdapter<Item, Data>(
   definition: SocrataDefinition<Item, Data>,
-  dependencies: { gateway: Gateway; appToken?: string },
+  dependencies: { gateway: Gateway; appTokens?: SocrataTokens },
 ): BlockAdapter<Data> {
   if (!/^[a-z0-9]{4}-[a-z0-9]{4}$/.test(definition.dataset)) throw new Error("Invalid Socrata dataset id");
   return {

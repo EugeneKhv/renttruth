@@ -1,7 +1,7 @@
 // Loads the HPD blocks through the real service and gateway against the REAL Socrata endpoint.
 // The catalog is replaced by the sample file and the cache is the in-memory one (no database).
 // Phases: cold, warm cache; then two SIMULATED outages (fetch throws, clock moved forward).
-// Usage: [N=25] [CONC=1] [GW='{"queueLimit":64}'] [RENTTRUTH_SOCRATA_APP_TOKEN=...] node service-bench.mjs sample.json
+// Usage: [N=25] [CONC=1] [GW='{"queueLimit":64}'] [SOCRATA_NYC_APP_TOKEN=...] node service-bench.mjs sample.json
 import fs from "node:fs";
 
 const root = new URL("../../src/lib/server/city-data/", import.meta.url);
@@ -14,7 +14,7 @@ const { createCache } = await load("cache.ts");
 const sample = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const count = Number(process.env.N ?? 25);
 const concurrency = Number(process.env.CONC ?? 1);
-const token = process.env.RENTTRUTH_SOCRATA_APP_TOKEN || undefined; // never printed
+const token = process.env.SOCRATA_NYC_APP_TOKEN || undefined; // never printed
 let requests = 0;
 let offline = false;
 let offset = 0;
@@ -29,7 +29,7 @@ const gateway = createGateway({
 const now = () => Date.now() + offset;
 const byBin = new Map(sample.map(item => [item.bin, item]));
 const service = createBlockService({
-  blocks: createBlockRegistry({ gateway, appToken: token }),
+  blocks: createBlockRegistry({ gateway, appTokens: token ? { "data.cityofnewyork.us": token } : undefined }),
   cache: createCache({ now }),
   cacheAllowed: (_source, basis) => Boolean(basis) || process.env.CACHE_ALL === "1",
   now,

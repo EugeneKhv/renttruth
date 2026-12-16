@@ -37,7 +37,9 @@ function cacheStore(connectionString: string | undefined): CacheStore | undefine
 function create() {
   const config = readCityDataConfig(process.env);
   const gateway = createGateway({ requestsPerDay: config.requestsPerDay });
-  const blocks = createBlockRegistry({ gateway, appToken: config.appToken });
+  const blocks = createBlockRegistry({ gateway, appTokens: config.appTokens });
+  // Names only, never values.
+  if (config.ignoredTokenVariables.length) log("City data token variable ignored", { variables: config.ignoredTokenVariables });
   for (const id of blocks.keys()) if (!config.enabledBlocks.has(id)) blocks.delete(id);
   const service = createBlockService({
     blocks,

@@ -186,3 +186,82 @@ test("the budget tables stay bounded however many clients come, and a client's w
   clock.time += 60_001;
   await hit(61);
 });
+
+// ---- Socrata App Tokens: one per portal --------------------------------------------------------------------------
+const tokens = { nyc: "NYCtokenAAAA1111bbbb2222", openNy: "OPENNYtokenCCCC3333dddd44", health: "HEALTHtokenEEEE5555ffff66" };
+const tokenConfig = readCityDataConfig({ SOCRATA_NYC_APP_TOKEN: tokens.nyc, SOCRATA_OPEN_NY_APP_TOKEN: tokens.openNy, SOCRATA_HEALTH_NY_APP_TOKEN: tokens.health });
+const portalBlocks = { "data.cityofnewyork.us": "hpd-building-facts", "data.ny.gov": "groceries-nearby", "health.data.ny.gov": "healthcare-nearby", "hazards.fema.gov": "flood-zone" };
+
+function tokenSetup(appTokens, answer = url => Response.json(url.hostname === "hazards.fema.gov" ? { features: [] } : [])) {
+  const sent = [], logs = [], inits = [];
+  const fetch = async (url, init) => { sent.push({ host: url.hostname, token: init.headers["X-App-Token"] ?? null }); inits.push(init); return answer(url); };
+  const gateway = createGateway({ fetch, now: () => clock.time, maxAttempts: 2, retryDelayMs: 1 });
+  const service = createBlockService({
+    blocks: createBlockRegistry({ gateway, appTokens, now: () => clock.time }), cache: createCache({ now: () => clock.time }), cacheAllowed: () => false,
+    loadContext: async () => ({ bin, baseBbl: lot, mapPlutoBbl: lot, coordinates: { latitude: 40.68, longitude: -73.98 }, address: null }),
+    now: () => clock.time, log: (event, details) => logs.push({ event, details }),
+  });
+  const load = async block => (await service.getBlock({ bin, block, mode: "load", client: `c-${block}` })).envelope;
+  return { sent, logs, inits, load };
+}
+
+test("each token goes only to its own portal; FEMA gets none; redirects stay forbidden", async () => {
+  const app = tokenSetup(tokenConfig.appTokens);
+  for (const block of Object.values(portalBlocks)) await app.load(block);
+  const byHost = Object.fromEntries(Object.keys(portalBlocks).map(host => [host, new Set(app.sent.filter(item => item.host === host).map(item => item.token))]));
+  assert.deepEqual([...byHost["data.cityofnewyork.us"]], [tokens.nyc]);
+  assert.deepEqual([...byHost["data.ny.gov"]], [tokens.openNy]);
+  assert.deepEqual([...byHost["health.data.ny.gov"]], [tokens.health]);
+  assert.deepEqual([...byHost["hazards.fema.gov"]], [null]);
+  assert.ok(app.inits.every(init => init.redirect === "error"), "a redirect would carry the token elsewhere");
+});
+
+test("a portal without a token works without one, and the others still send theirs", async () => {
+  const app = tokenSetup(readCityDataConfig({ SOCRATA_NYC_APP_TOKEN: tokens.nyc }).appTokens);
+  const answers = [];
+  for (const block of Object.values(portalBlocks)) answers.push((await app.load(block)).status);
+  assert.ok(answers.every(status => status !== "unavailable"), answers.join());
+  assert.deepEqual(app.sent.filter(item => item.host === "data.ny.gov" || item.host === "health.data.ny.gov").map(item => item.token), [null, null, null]);
+  assert.ok(app.sent.some(item => item.host === "data.cityofnewyork.us" && item.token === tokens.nyc));
+});
+
+test("a rejected token fails only its own portal, is reported, and is not retried in a loop", async () => {
+  const rejected = url => url.hostname === "data.ny.gov"
+    ? Response.json({ code: "permission_denied", error: true, message: "Invalid app_token specified" }, { status: 403 }) : Response.json(url.hostname === "hazards.fema.gov" ? { features: [] } : []);
+  const app = tokenSetup(tokenConfig.appTokens, rejected);
+  const results = {};
+  for (const [host, block] of Object.entries(portalBlocks)) results[host] = await app.load(block);
+  assert.equal(results["data.ny.gov"].status, "unavailable");
+  assert.equal(results["data.ny.gov"].coverage.reason, "source_error", "an error, not an empty answer");
+  for (const host of ["data.cityofnewyork.us", "health.data.ny.gov", "hazards.fema.gov"]) assert.notEqual(results[host].status, "unavailable", host);
+  assert.equal(app.sent.filter(item => item.host === "data.ny.gov").length, 1, "403 is not retried");
+  await app.load("groceries-nearby"); // the same subject asked again at once
+  assert.equal(app.sent.filter(item => item.host === "data.ny.gov").length, 1, "and not repeated within the pause");
+  const failure = app.logs.find(item => item.details.source === "ny-open-data");
+  assert.deepEqual([failure.details.kind, failure.details.httpStatus], ["configuration", 403], "visible in the log");
+  assert.ok(!JSON.stringify([app.logs, results]).match(/tokenAAAA|tokenCCCC|tokenEEEE/), "no token in logs or answers");
+});
+
+test("tokens: a missing, empty, malformed or retired variable never reaches a request, and only names are reported", () => {
+  assert.deepEqual(readCityDataConfig({}).appTokens, {});
+  assert.deepEqual(readCityDataConfig({ SOCRATA_NYC_APP_TOKEN: "   " }).appTokens, {});
+  const bad = readCityDataConfig({ SOCRATA_NYC_APP_TOKEN: "has space and\nnewline", SOCRATA_OPEN_NY_APP_TOKEN: "short", SOCRATA_HEALTH_NY_APP_TOKEN: tokens.health, RENTTRUTH_SOCRATA_APP_TOKEN: "OLDsingleTOKEN12345678" });
+  assert.deepEqual(bad.appTokens, { "health.data.ny.gov": tokens.health });
+  assert.deepEqual(bad.ignoredTokenVariables.sort(), ["RENTTRUTH_SOCRATA_APP_TOKEN", "SOCRATA_NYC_APP_TOKEN", "SOCRATA_OPEN_NY_APP_TOKEN"]);
+  assert.ok(!JSON.stringify(bad.ignoredTokenVariables).match(/OLDsingle|newline|short/), "never a value");
+});
+
+test("tokens stay out of public output: no NEXT_PUBLIC name, no token in client code or the repository files", async () => {
+  const { readFileSync, readdirSync, statSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const walk = dir => readdirSync(dir).flatMap(name => { const p = join(dir, name); return statSync(p).isDirectory() ? walk(p) : [p]; });
+  const files = ["src", "public"].flatMap(walk).filter(p => /\.(tsx?|mjs|js|json|css)$/.test(p) && !p.includes("maplibre"));
+  const clientFiles = files.filter(p => /^['"]use client['"]/.test(readFileSync(p, "utf8").trimStart()));
+  for (const name of ["SOCRATA_NYC_APP_TOKEN", "SOCRATA_OPEN_NY_APP_TOKEN", "SOCRATA_HEALTH_NY_APP_TOKEN", "X-App-Token"]) {
+    assert.ok(!clientFiles.some(p => readFileSync(p, "utf8").includes(name)), `${name} in client code`);
+    assert.ok(!files.some(p => readFileSync(p, "utf8").includes(`NEXT_PUBLIC_${name}`)), name);
+  }
+  const example = readFileSync(".env.example", "utf8");
+  for (const name of ["SOCRATA_NYC_APP_TOKEN", "SOCRATA_OPEN_NY_APP_TOKEN", "SOCRATA_HEALTH_NY_APP_TOKEN"]) assert.match(example, new RegExp(`^${name}=$`, "m"), "empty in the example");
+  assert.ok(!/^RENTTRUTH_SOCRATA_APP_TOKEN=/m.test(example));
+});

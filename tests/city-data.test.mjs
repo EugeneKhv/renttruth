@@ -55,7 +55,7 @@ function setup(options = {}) {
   const gateway = createGateway({
     fetch: simulatorFetch, now, timeoutMs: 300, retryDelayMs: 1, ...options.gateway,
   });
-  const blocks = createBlockRegistry({ gateway, appToken: options.appToken });
+  const blocks = createBlockRegistry({ gateway, appTokens: options.appToken ? { "data.cityofnewyork.us": options.appToken } : undefined });
   const buildings = new Map([[bin, {
     bin, baseBbl: "1000000001", mapPlutoBbl: null, coordinates: null, address: null,
   }]]);

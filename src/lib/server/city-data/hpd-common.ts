@@ -5,9 +5,9 @@ import type { BuildingContext } from "./contract.ts";
 import { SourceError } from "./errors.ts";
 import type { Gateway } from "./gateway.ts";
 import { hpdBuildingsDataset, registerQuery, registerRows, registerSharing } from "./hpd-register.ts";
-import { optionalText, querySocrata, type SocrataQuery } from "./socrata.ts";
+import { optionalText, querySocrata, type SocrataQuery, type SocrataTokens } from "./socrata.ts";
 
-export type HpdDependencies = { gateway: Gateway; appToken?: string; now?: () => number };
+export type HpdDependencies = { gateway: Gateway; appTokens?: SocrataTokens; now?: () => number };
 
 /**
  * verified: HPD has a building record for this BIN on the catalog tax lot.

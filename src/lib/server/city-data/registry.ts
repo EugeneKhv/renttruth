@@ -28,7 +28,7 @@ import { createNyc311Adapter, type Nyc311 } from "./nyc311.ts";
 import { createHpdComplaintsAdapter, type HpdComplaints } from "./hpd-complaints.ts";
 import { createHpdViolationsAdapter, type HpdViolations } from "./hpd-violations.ts";
 import { datasetReviewBasis } from "./dataset-reviews.ts";
-import { createSocrataAdapter, optionalCount, optionalText } from "./socrata.ts";
+import { createSocrataAdapter, optionalCount, optionalText, type SocrataTokens } from "./socrata.ts";
 
 /**
  * "confirmed": the terms allow storing copies. "assumed": no restriction was found.
@@ -72,7 +72,7 @@ export type HpdBuildingFacts = {
   }>;
 };
 
-export function createBlockRegistry(dependencies: { gateway: Gateway; appToken?: string; now?: () => number }) {
+export function createBlockRegistry(dependencies: { gateway: Gateway; appTokens?: SocrataTokens; now?: () => number }) {
   // Pilot block that proves the pipeline. It contains no personal information.
   const hpdBuildingFacts: BlockDefinition<HpdBuildingFacts> = {
     id: "hpd-building-facts",
