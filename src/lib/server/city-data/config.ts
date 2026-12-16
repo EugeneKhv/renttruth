@@ -27,9 +27,9 @@ function portalTokens(environment: Record<string, string | undefined>): SocrataT
 /**
  * Shared gateway budget (CITY_DATA_REQUESTS_PER_MINUTE). Default 120, the audited safe value.
  * Bounds: 60 is enough for one cold building (41 external requests) with a margin; 1200 is above the 720 recommended
- * for the first production start and below the roughly 1700 per minute that the gateway concurrency (8) and the
- * 8 s timeout can physically send (measured 2026-12-16), so a larger number would not raise throughput, only
- * remove the guard. Anything else (not a plain decimal integer, out of range) is ignored and the default is used.
+ * for the first production start and close to the roughly 1700 per minute measured on 2026-12-16 with gateway
+ * concurrency 8. That figure depends on the actual latency of the external APIs and is not a guaranteed theoretical
+ * limit, so 1200 is a cautious upper guard, not a throughput calculation. Anything else (not a plain decimal integer, out of range) is ignored and the default is used.
  */
 export const requestsPerMinuteDefault = 120;
 export const requestsPerMinuteRange = { min: 60, max: 1_200 } as const;
