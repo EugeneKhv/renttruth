@@ -59,6 +59,10 @@ export function handleBlockRequest(request: Request, params: { bin: string; bloc
   return cityData().api(request, params);
 }
 
+export function isBlockEnabled(block: string) {
+  return readCityDataConfig(process.env).enabledBlocks.has(block);
+}
+
 /** For server rendering: returns what is already cached and never calls a source. */
 export function readCachedBlock(bin: string, block: string) {
   return cityData().service.getBlock({ bin, block, mode: "cached" });

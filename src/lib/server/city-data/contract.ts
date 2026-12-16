@@ -33,6 +33,8 @@ export type BlockSource = {
   id: string;
   publisher: string;
   datasets: ReadonlyArray<{ id: string; label: string; url: string }>;
+  /** How the data was reduced before it reached us; shown with the data. */
+  aggregation?: string;
 };
 
 export type BlockEnvelope<Data = unknown> = {
@@ -84,4 +86,6 @@ export type BlockDefinition<Data = unknown> = {
   adapter: BlockAdapter<Data>;
   freshMs: number;
   staleMs: number;
+  /** Decision (docs/CITY_DATA_ARCHITECTURE.md) that allows caching this block although its source is not "confirmed". */
+  cacheBasis?: string;
 };

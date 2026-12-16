@@ -7,7 +7,9 @@ export type SocrataHost = "data.cityofnewyork.us" | "data.ny.gov" | "health.data
 export type SocrataQuery = {
   select: string;
   where: string;
-  order?: string;
+  group?: string;
+  /** Null for an aggregate without groups: Socrata rejects ordering those. */
+  order?: string | null;
 };
 
 export type SocrataDefinition<Item, Data> = {
@@ -43,6 +45,45 @@ export function optionalCount(value: unknown): number | null {
   return Number(text);
 }
 
+/**
+ * One bounded SoQL request through the gateway. One row more than `maxRows` is
+ * asked for, so that a truncated answer is never taken for a complete one.
+ */
+export function querySocrata<Item>(
+  request: {
+    sourceId: string;
+    host: SocrataHost;
+    dataset: string;
+    maxRows: number;
+    query: SocrataQuery;
+    parseRow(row: Record<string, unknown>): Item;
+  },
+  dependencies: { gateway: Gateway; appToken?: string },
+  signal: AbortSignal,
+): Promise<{ items: Item[]; complete: boolean; sourceUpdatedAt: string | null }> {
+  const { query, maxRows } = request;
+  if (!/^[a-z0-9]{4}-[a-z0-9]{4}$/.test(request.dataset)) throw new Error("Invalid Socrata dataset id");
+  const url = new URL(`https://${request.host}/resource/${request.dataset}.json`);
+  url.searchParams.set("$select", query.select);
+  url.searchParams.set("$where", query.where);
+  if (query.group) url.searchParams.set("$group", query.group);
+  const order = query.order === undefined ? query.group ?? ":id" : query.order;
+  if (order !== null) url.searchParams.set("$order", order);
+  url.searchParams.set("$limit", String(maxRows + 1));
+
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (dependencies.appToken) headers["X-App-Token"] = dependencies.appToken;
+
+  return dependencies.gateway.getJson(request.sourceId, url, headers, signal, ({ body, lastModified }) => {
+    if (!Array.isArray(body)) throw new SourceError("schema");
+    return {
+      items: body.slice(0, maxRows).map(value => request.parseRow(row(value))),
+      complete: body.length <= maxRows,
+      sourceUpdatedAt: lastModified,
+    };
+  });
+}
+
 export function createSocrataAdapter<Item, Data>(
   definition: SocrataDefinition<Item, Data>,
   dependencies: { gateway: Gateway; appToken?: string },
@@ -54,29 +95,20 @@ export function createSocrataAdapter<Item, Data>(
       const subject = definition.subjectKey(building);
       if (subject === null) return { kind: "not_applicable", reason: "no_identifier" };
 
-      const query = definition.query(subject);
-      const url = new URL(`https://${definition.host}/resource/${definition.dataset}.json`);
-      url.searchParams.set("$select", query.select);
-      url.searchParams.set("$where", query.where);
-      url.searchParams.set("$order", query.order ?? ":id");
-      url.searchParams.set("$limit", String(definition.maxRows + 1));
-
-      const headers: Record<string, string> = { Accept: "application/json" };
-      if (dependencies.appToken) headers["X-App-Token"] = dependencies.appToken;
-
-      return dependencies.gateway.getJson(definition.sourceId, url, headers, signal, ({ body, lastModified }) => {
-        if (!Array.isArray(body)) throw new SourceError("schema");
-        const items = body.slice(0, definition.maxRows).map(value => definition.parseRow(row(value), subject));
-        return {
-          kind: "data",
-          data: definition.summarize(items),
-          recordCount: items.length,
-          complete: body.length <= definition.maxRows,
-          sourceUpdatedAt: lastModified,
-          from: null,
-          to: null,
-        };
-      });
+      const { items, complete, sourceUpdatedAt } = await querySocrata({
+        ...definition,
+        query: definition.query(subject),
+        parseRow: value => definition.parseRow(value, subject),
+      }, dependencies, signal);
+      return {
+        kind: "data",
+        data: definition.summarize(items),
+        recordCount: items.length,
+        complete,
+        sourceUpdatedAt,
+        from: null,
+        to: null,
+      };
     },
   };
 }

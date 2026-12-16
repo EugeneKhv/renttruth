@@ -75,7 +75,8 @@ export function createGateway(options: GatewayOptions = {}) {
   const maxAttempts = options.maxAttempts ?? 2;
   const retryDelayMs = options.retryDelayMs ?? 300;
   const maxInline = options.maxInlineRetryAfterMs ?? 2_000;
-  const queueLimit = options.queueLimit ?? 24;
+  // Measured: a request takes about 0.25 s and six run at once, so 64 waiting calls wait under 3 s, inside the 8 s deadline.
+  const queueLimit = options.queueLimit ?? 64;
   const total = new Limiter(options.totalConcurrency ?? 8, queueLimit);
   const budgets = [
     new WindowBudget(options.requestsPerMinute ?? 120, 60_000, now),

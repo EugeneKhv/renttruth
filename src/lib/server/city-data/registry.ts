@@ -3,6 +3,8 @@ import { binId } from "../../nyc-search.ts";
 import type { BlockDefinition, BlockSource } from "./contract.ts";
 import { SourceError } from "./errors.ts";
 import type { Gateway } from "./gateway.ts";
+import { createHpdComplaintsAdapter, type HpdComplaints } from "./hpd-complaints.ts";
+import { createHpdViolationsAdapter, type HpdViolations } from "./hpd-violations.ts";
 import { createSocrataAdapter, optionalCount, optionalText } from "./socrata.ts";
 
 /**
@@ -19,11 +21,18 @@ export const sourcePolicies: Record<string, { publisher: string; cache: CachePer
   "fema-nfhl": { publisher: "FEMA National Flood Hazard Layer", cache: "unverified" },
 };
 
+/**
+ * Owner decision of 2026-12-15: de-identified aggregates of the verified HPD datasets
+ * (kj4p-ruqc, wvxf-dwi5, ygpa-z7cr) may be cached. It is not extended to other sources or blocks.
+ */
+export const hpdAggregateCacheBasis = "hpd-aggregates-2026-12-15";
+const hpdAggregation = "Counts grouped by the source API; no individual records, unit numbers or free text are stored.";
+
 const hour = 60 * 60_000;
 const day = 24 * hour;
 
-function source(id: string, datasets: BlockSource["datasets"]): BlockSource {
-  return { id, publisher: sourcePolicies[id].publisher, datasets };
+function source(id: string, datasets: BlockSource["datasets"], aggregation?: string): BlockSource {
+  return { id, publisher: sourcePolicies[id].publisher, datasets, ...(aggregation ? { aggregation } : {}) };
 }
 
 export type HpdBuildingFacts = {
@@ -38,7 +47,7 @@ export type HpdBuildingFacts = {
   }>;
 };
 
-export function createBlockRegistry(dependencies: { gateway: Gateway; appToken?: string }) {
+export function createBlockRegistry(dependencies: { gateway: Gateway; appToken?: string; now?: () => number }) {
   // Pilot block that proves the pipeline. It contains no personal information.
   const hpdBuildingFacts: BlockDefinition<HpdBuildingFacts> = {
     id: "hpd-building-facts",
@@ -77,5 +86,40 @@ export function createBlockRegistry(dependencies: { gateway: Gateway; appToken?:
     }, dependencies),
   };
 
-  return new Map<string, BlockDefinition>([[hpdBuildingFacts.id, hpdBuildingFacts]]);
+  const buildingsDataset = {
+    id: "kj4p-ruqc",
+    label: "HPD Buildings",
+    url: "https://data.cityofnewyork.us/d/kj4p-ruqc",
+  };
+  const hpdViolations: BlockDefinition<HpdViolations> = {
+    id: "hpd-violations",
+    version: 1,
+    scope: "building",
+    source: source("nyc-open-data", [{
+      id: "wvxf-dwi5",
+      label: "HPD Housing Maintenance Code Violations",
+      url: "https://data.cityofnewyork.us/d/wvxf-dwi5",
+    }, buildingsDataset], hpdAggregation),
+    freshMs: 24 * hour,
+    staleMs: 7 * day,
+    cacheBasis: hpdAggregateCacheBasis,
+    adapter: createHpdViolationsAdapter(dependencies),
+  };
+  const hpdComplaints: BlockDefinition<HpdComplaints> = {
+    id: "hpd-complaints",
+    version: 1,
+    scope: "building",
+    source: source("nyc-open-data", [{
+      id: "ygpa-z7cr",
+      label: "HPD Complaints and Problems",
+      url: "https://data.cityofnewyork.us/d/ygpa-z7cr",
+    }, buildingsDataset], hpdAggregation),
+    freshMs: 24 * hour,
+    staleMs: 7 * day,
+    cacheBasis: hpdAggregateCacheBasis,
+    adapter: createHpdComplaintsAdapter(dependencies),
+  };
+
+  return new Map<string, BlockDefinition>(
+    [hpdBuildingFacts, hpdViolations, hpdComplaints].map(block => [block.id, block as BlockDefinition]));
 }

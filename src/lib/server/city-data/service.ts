@@ -17,7 +17,7 @@ export type BlockServiceOptions = {
   loadContext(bin: string): Promise<BuildingContext | null>;
   cache: CityCache;
   /** False disables reading and writing cached copies of a source. */
-  cacheAllowed(sourceId: string): boolean;
+  cacheAllowed(sourceId: string, basis?: string): boolean;
   now?: () => number;
   crawl?: Partial<CrawlLimits>;
   /** Pause before the same subject is requested again after a failure. */
@@ -86,7 +86,7 @@ export function createBlockService(options: BlockServiceOptions) {
 
   function fetchAndStore(block: BlockDefinition, building: BuildingContext, key: string, signal: AbortSignal) {
     return flights.run(key, signal, async shared => {
-      const cacheable = options.cacheAllowed(block.source.id);
+      const cacheable = options.cacheAllowed(block.source.id, block.cacheBasis);
       // Another flight may have filled the cache while this caller was waiting.
       const current = cacheable ? await readCache(key) : null;
       if (current?.fresh) return current.stored;
@@ -158,7 +158,7 @@ export function createBlockService(options: BlockServiceOptions) {
       }
 
       const key = `v1:${block.id}:${block.version}:${subject}`;
-      const cached = options.cacheAllowed(block.source.id)
+      const cached = options.cacheAllowed(block.source.id, block.cacheBasis)
         ? await within(readCache(key), signal).catch(() => null) : null;
       if (cached?.fresh) return respond(envelope(block, bin, cached.stored, {}));
       if (request.mode === "cached") {
