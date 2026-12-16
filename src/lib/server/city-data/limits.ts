@@ -89,7 +89,7 @@ export class CircuitBreaker {
 
 /** Fixed-window counter. */
 export class WindowBudget {
-  private used = 0;
+  private spent = 0;
   private windowStart = 0;
   private readonly limit: number;
   private readonly windowMs: number;
@@ -105,13 +105,27 @@ export class WindowBudget {
   waitMs() {
     if (this.now() - this.windowStart >= this.windowMs) {
       this.windowStart = this.now();
-      this.used = 0;
+      this.spent = 0;
     }
-    return this.used < this.limit ? 0 : this.windowStart + this.windowMs - this.now();
+    return this.spent < this.limit ? 0 : this.windowStart + this.windowMs - this.now();
   }
 
   consume() {
-    this.used += 1;
+    this.spent += 1;
+  }
+
+  /** Units spent in the current window (call waitMs first to roll the window). */
+  used() {
+    return this.spent;
+  }
+
+  remaining() {
+    this.waitMs();
+    return Math.max(0, this.limit - this.spent);
+  }
+
+  untilReset() {
+    return Math.max(0, this.windowStart + this.windowMs - this.now());
   }
 }
 

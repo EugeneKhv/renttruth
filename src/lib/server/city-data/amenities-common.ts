@@ -112,7 +112,7 @@ export function createAmenityQuery(dependencies: AmenityDependencies, signal: Ab
      * `nearest`: the request is ordered by distance, so a truncated answer still holds the nearest places
      * and only says that more exist (`truncated`). Otherwise a truncated answer makes the block partial.
      */
-    async rows(request: { sourceId: string; host: SocrataHost; dataset: string; maxRows: number; query: SocrataQuery; nearest?: boolean }) {
+    async rows(request: { sourceId: string; host: SocrataHost; dataset: string; maxRows: number; query: SocrataQuery; nearest?: boolean; urlRows?: number; shareMs?: number }) {
       const result = await querySocrata({ ...request, parseRow: row => row }, dependencies, signal);
       if (!request.nearest) complete &&= result.complete;
       updates.push(result.sourceUpdatedAt);

@@ -2,6 +2,7 @@
 // Facts and counts only. No owner is named, no free text of a record (permit descriptions, contact names of people)
 // is kept, and nothing says that a building or an apartment is rent stabilized.
 import { bblId, binId } from "../../nyc-search.ts";
+import { hpdBuildingsDataset, registerQuery, registerSharing } from "./hpd-register.ts";
 import type { AdapterResult, BlockAdapter, BuildingContext } from "./contract.ts";
 import { SourceError } from "./errors.ts";
 import { createAmenityQuery, number as strictNumber, placeName, short, type AmenityDependencies } from "./amenities-common.ts";
@@ -14,7 +15,7 @@ function number(value: unknown): number | null {
 const nyc = { sourceId: "nyc-open-data", host: "data.cityofnewyork.us" } as const;
 
 export const plutoDataset = "64uk-42ks";
-export const hpdBuildingsDataset = "kj4p-ruqc";
+export { hpdBuildingsDataset };
 export const hpdRegistrationsDataset = "tesw-yqqr";
 export const hpdContactsDataset = "feu5-w2e2";
 export const energyDataset = "5zyy-y8am";
@@ -83,8 +84,7 @@ export function createCharacteristicsAdapter(dependencies: AmenityDependencies):
       const [plutoRows, hpdRows] = await settle([
         lot ? query.rows({ ...nyc, dataset: plutoDataset, maxRows: 2, nearest: true, query: {
           select: "bbl,yearbuilt,yearalter1,yearalter2,numfloors,unitsres,unitstotal,numbldgs,bldgclass,histdist", where: `bbl='${lot}'`, order: "bbl" } }) : Promise.resolve(Object.assign([] as Record<string, unknown>[], { truncated: false })),
-        query.rows({ ...nyc, dataset: hpdBuildingsDataset, maxRows: 5, nearest: true, query: {
-          select: "bin,legalstories,legalclassa,legalclassb,dobbuildingclass,recordstatus", where: `bin='${bin}'`, order: "bin" } }),
+        query.rows({ ...nyc, dataset: hpdBuildingsDataset, maxRows: 5, nearest: true, query: registerQuery(bin), ...registerSharing }),
       ], signal);
       const unavailable = [plutoRows === null && "Tax lot (PLUTO)", hpdRows === null && "HPD building"].filter((item): item is string => Boolean(item));
       let facts: LotFacts | null = null;
@@ -130,8 +130,19 @@ export type HpdRegistration = {
   recordStatus: string | null;
   /** Businesses registered as the building's managing agent; people are never listed. */
   agents: string[];
+  /** Agent names that were not published because they are not clearly the name of a legal entity. */
+  agentsWithheld: number;
   unavailable: string[];
 };
+
+/**
+ * A conservative filter, not a guarantee. A name is published only when it ends with a legal-form suffix (LLC, INC, CORP,
+ * LTD, LP, LLP, ...). The suffix says the name is presented as a company; it does NOT prove that the text holds no personal
+ * data (a company may carry its owner's name). Words like REALTY or MANAGEMENT prove nothing at all, and the source has no
+ * field that tells people from companies, so a name without a suffix is withheld, not guessed. This is the second layer after
+ * the source rule (type Agent, no first or last name); neither layer is relied on alone, and the remaining risk is documented.
+ */
+export const legalEntitySuffix = /(?:^|[\s,])(?:L\.?L\.?C|L\.?L\.?L\.?P|L\.?L\.?P|L\.?P|P\.?L\.?L\.?C|INC|INCORPORATED|CORP|CORPORATION|LTD|LIMITED)\.?$/i;
 
 export function createRegistrationAdapter(dependencies: AmenityDependencies): BlockAdapter<HpdRegistration> {
   return {
@@ -143,13 +154,13 @@ export function createRegistrationAdapter(dependencies: AmenityDependencies): Bl
       const [registrations, buildings] = await settle([
         query.rows({ ...nyc, dataset: hpdRegistrationsDataset, maxRows: 5, nearest: true, query: {
           select: "registrationid,bin,lastregistrationdate,registrationenddate", where: `bin='${bin}'`, order: "registrationenddate DESC" } }),
-        query.rows({ ...nyc, dataset: hpdBuildingsDataset, maxRows: 5, nearest: true, query: {
-          select: "bin,managementprogram,recordstatus", where: `bin='${bin}'`, order: "bin" } }),
+        query.rows({ ...nyc, dataset: hpdBuildingsDataset, maxRows: 5, nearest: true, query: registerQuery(bin), ...registerSharing }),
       ], signal);
       const unavailable = [registrations === null && "HPD registrations", buildings === null && "HPD buildings"].filter((item): item is string => Boolean(item));
       const registration = (registrations ?? []).find(row => String(row.bin) === bin) ?? null;
       const id = registration && /^\d{1,9}$/.test(String(registration.registrationid)) ? String(registration.registrationid) : null;
       const agents: string[] = [];
+      let agentsWithheld = 0;
       if (id) {
         try {
           // Type Agent with a company name; rows that carry a person's name are not read.
@@ -160,7 +171,9 @@ export function createRegistrationAdapter(dependencies: AmenityDependencies): Bl
             // Checked again here: only an Agent record of this registration with no person's name on it.
             const isBusiness = String(row.registrationid) === id && row.type === "Agent" && !row.firstname && !row.lastname;
             const name = isBusiness ? placeName(row.corporationname) : null;
-            if (name && !agents.includes(name) && agents.length < 3) agents.push(name);
+            if (!name) continue;
+            if (!legalEntitySuffix.test(name.trim())) { agentsWithheld += 1; continue; }
+            if (!agents.includes(name) && agents.length < 3) agents.push(name);
           }
         } catch (error) {
           if (signal.aborted) throw error;
@@ -176,7 +189,7 @@ export function createRegistrationAdapter(dependencies: AmenityDependencies): Bl
         validUntil: registration ? isoDate(registration.registrationenddate) : null,
         managementProgram: facts ? program(facts.managementprogram) : null,
         recordStatus: facts ? short(facts.recordstatus, 30) : null,
-        agents, unavailable,
+        agents, agentsWithheld, unavailable,
       };
       return done(data, (registration ? 1 : 0) + agents.length, query.complete() && !unavailable.length, query);
     },

@@ -27,8 +27,9 @@ export function readCityDataConfig(environment: Record<string, string | undefine
     cacheAllowed(sourceId: string, basis?: string) {
       const policy = sourcePolicies[sourceId];
       if (!policy || disabled.has(sourceId)) return false;
-      // A confirmed portal is cached per dataset: a block that names its reviewed datasets needs every one of them reviewed.
-      if (policy.cache === "confirmed" && isDatasetReviewBasis(basis) && !datasetReviewCovers(sourceId, basis!)) return false;
+      // Caching is decided per dataset: a block that names its datasets needs every one of them reviewed, even when the
+      // operator has permitted the portal (RENTTRUTH_CITY_CACHE_UNVERIFIED_SOURCES).
+      if (isDatasetReviewBasis(basis) && !datasetReviewCovers(sourceId, basis!)) return false;
       return policy.cache === "confirmed" || permitted.has(sourceId)
         || (sourceId === "nyc-open-data" && basis === hpdAggregateCacheBasis);
     },

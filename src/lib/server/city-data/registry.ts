@@ -1,5 +1,6 @@
 // Allow-list of external sources and public blocks. Nothing outside it can be requested.
 import { binId } from "../../nyc-search.ts";
+import { registerQuery, registerSharing } from "./hpd-register.ts";
 import type { BlockDefinition, BlockSource } from "./contract.ts";
 import { SourceError } from "./errors.ts";
 import type { Gateway } from "./gateway.ts";
@@ -38,7 +39,9 @@ export type CachePermission = "confirmed" | "assumed" | "unverified";
 
 export const sourcePolicies: Record<string, { publisher: string; cache: CachePermission }> = {
   "nyc-open-data": { publisher: "NYC Open Data", cache: "assumed" },
-  "ny-open-data": { publisher: "Open NY", cache: "confirmed" },
+  // Was "confirmed" (stage 6). The terms text could not be read again at stage 8.1 (docs/PRODUCTION_READINESS_AUDIT.md),
+  // so nothing of Open NY is cached by default until the owner has read and recorded the terms (docs/CITY_DATA_ARCHITECTURE.md).
+  "ny-open-data": { publisher: "Open NY", cache: "unverified" },
   "ny-health-data": { publisher: "Health Data NY", cache: "assumed" },
   "fema-nfhl": { publisher: "FEMA National Flood Hazard Layer", cache: "unverified" },
 };
@@ -88,10 +91,8 @@ export function createBlockRegistry(dependencies: { gateway: Gateway; appToken?:
       dataset: "kj4p-ruqc",
       maxRows: 10,
       subjectKey: building => binId(building.bin),
-      query: bin => ({
-        select: "bin,legalstories,legalclassa,legalclassb,dobbuildingclass,managementprogram,lifecycle,recordstatus",
-        where: `bin='${bin}'`,
-      }),
+      query: registerQuery,
+      ...registerSharing,
       parseRow: (value, bin) => {
         if (value.bin !== bin) throw new SourceError("schema");
         return {

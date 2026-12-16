@@ -92,7 +92,7 @@ test("success returns the contract, allow-listed fields only, and a catalog-buil
   const [{ url, headers }] = received;
   assert.equal(url.pathname, "/resource/kj4p-ruqc.json");
   assert.equal(url.searchParams.get("$where"), `bin='${bin}'`);
-  assert.equal(url.searchParams.get("$limit"), "11");
+  assert.equal(url.searchParams.get("$limit"), "51", "the register request is shared by four blocks; each block slices to its own limit");
   assert.equal(headers["x-app-token"], secretToken);
   assert.doesNotMatch(JSON.stringify(outcome), /Private Person|4B|test-secret-token/);
 });
@@ -426,19 +426,20 @@ test("a source without cache permission is neither read from nor written to the 
   const store = { get: async () => assert.fail("read"), set: async () => assert.fail("write"), maintain: async () => {} };
   const app = setup({ store, cacheAllowed: () => false });
   await app.get();
+  app.clock.time += 25_000; // identical requests are shared only for a few seconds, never stored
   await app.get();
   assert.equal(received.length, 2);
   assert.equal((await app.get({ mode: "cached" })).envelope.coverage.reason, "not_loaded");
 
   const config = readCityDataConfig({});
-  assert.equal(config.cacheAllowed("ny-open-data"), true, "confirmed terms");
+  assert.equal(config.cacheAllowed("ny-open-data"), false, "Open NY terms are not confirmed: nothing is cached until the operator decides");
   assert.equal(config.cacheAllowed("nyc-open-data"), false, "assumed terms need a decision");
   assert.equal(config.cacheAllowed("ny-health-data"), false);
   assert.equal(config.cacheAllowed("fema-nfhl"), false);
   assert.equal(config.cacheAllowed("unknown"), false);
   assert.equal(config.enabledBlocks.size, 0);
   const opted = readCityDataConfig({
-    RENTTRUTH_CITY_CACHE_UNVERIFIED_SOURCES: "nyc-open-data, fema-nfhl",
+    RENTTRUTH_CITY_CACHE_UNVERIFIED_SOURCES: "nyc-open-data, fema-nfhl, ny-open-data",
     RENTTRUTH_CITY_CACHE_DISABLED_SOURCES: "ny-open-data",
   });
   assert.equal(opted.cacheAllowed("nyc-open-data"), true);

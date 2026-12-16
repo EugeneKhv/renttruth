@@ -1,6 +1,11 @@
 // The only place that performs outbound city data requests.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { SourceError } from "./errors.ts";
-import { CircuitBreaker, Limiter, WindowBudget } from "./limits.ts";
+import { CircuitBreaker, Limiter, SingleFlight, WindowBudget } from "./limits.ts";
+
+const clientScope = new AsyncLocalStorage<string>();
+/** Charges the external requests made inside `task` to `client`, so that no single visitor can spend the shared budget. */
+export const runAsClient = <T>(client: string | undefined, task: () => T): T => client ? clientScope.run(client, task) : task();
 
 export type GatewayOptions = {
   fetch?: typeof fetch;
@@ -18,6 +23,16 @@ export type GatewayOptions = {
   breakerOpenMs?: number;
   requestsPerMinute?: number;
   requestsPerDay?: number;
+  /** Most requests one client may spend per minute out of requestsPerMinute (default 60: half of it). */
+  clientRequestsPerMinute?: number;
+  /** A client may always spend this many per minute; beyond it only while the shared budget has `clientReserve` left for others. */
+  clientFairShare?: number;
+  clientReserve?: number;
+};
+
+export type GetJsonOptions = {
+  /** Identical requests made within this time share one answer. Held in memory only, for this long; never stored. */
+  shareMs?: number;
 };
 
 export type JsonResponse = { body: unknown; lastModified: string | null };
@@ -82,7 +97,29 @@ export function createGateway(options: GatewayOptions = {}) {
     new WindowBudget(options.requestsPerMinute ?? 120, 60_000, now),
     new WindowBudget(options.requestsPerDay ?? 20_000, 86_400_000, now),
   ];
+  const minuteLimit = options.requestsPerMinute ?? 120;
+  const clientLimit = options.clientRequestsPerMinute ?? Math.floor(minuteLimit / 2);
+  const fairShare = options.clientFairShare ?? Math.floor(minuteLimit / 4);
+  const reserve = options.clientReserve ?? Math.floor(minuteLimit / 3);
+  const clientBudgets = new Map<string, WindowBudget>();
+  const shared = new Map<string, { response: JsonResponse; expires: number }>();
+  const running = new SingleFlight<JsonResponse>();
   const sources = new Map<string, { limiter: Limiter; breaker: CircuitBreaker }>();
+
+  /** Fixed windows per client; the clients of the same network (every tab, every address of one IPv6 /64) share one. */
+  function clientWait(client: string | undefined) {
+    if (!client) return { budget: null, wait: 0 };
+    let budget = clientBudgets.get(client);
+    if (!budget) {
+      if (clientBudgets.size >= 2_000) clientBudgets.delete(clientBudgets.keys().next().value!);
+      clientBudgets.set(client, budget = new WindowBudget(clientLimit, 60_000, now));
+    }
+    const wait = budget.waitMs();
+    if (wait > 0) return { budget, wait };
+    // Past its fair share a client only takes what is left after the reserve kept for the others.
+    if (budget.used() >= fairShare && budgets[0].remaining() <= reserve) return { budget, wait: Math.max(1_000, budgets[0].waitMs() || budget.untilReset()) };
+    return { budget, wait: 0 };
+  }
 
   function sourceState(id: string) {
     let state = sources.get(id);
@@ -98,7 +135,10 @@ export function createGateway(options: GatewayOptions = {}) {
   async function attempt(url: URL, headers: Record<string, string>, signal: AbortSignal): Promise<JsonResponse> {
     const wait = Math.max(...budgets.map(budget => budget.waitMs()));
     if (wait > 0) throw new SourceError("budget", { retryAfterMs: wait });
+    const mine = clientWait(clientScope.getStore());
+    if (mine.wait > 0) throw new SourceError("budget", { retryAfterMs: mine.wait });
     budgets.forEach(budget => budget.consume());
+    mine.budget?.consume();
 
     const response = await request(url, { headers, signal, redirect: "error", cache: "no-store" });
     if (!response.ok) {
@@ -126,6 +166,8 @@ export function createGateway(options: GatewayOptions = {}) {
   }
 
   return {
+    /** Sizes of the in-memory tables, which are bounded (clients 2000, shared answers 200); for tests and monitoring. */
+    stats: () => ({ clients: clientBudgets.size, shared: shared.size }),
     /**
      * GET a JSON document. The deadline covers queueing, retries and the body.
      * Aborting `signal` cancels queueing and retries, not a request in progress:
@@ -133,6 +175,29 @@ export function createGateway(options: GatewayOptions = {}) {
      * `validate` runs inside the circuit breaker so schema drift trips it too.
      */
     async getJson<T>(
+      sourceId: string,
+      url: URL,
+      headers: Record<string, string>,
+      signal: AbortSignal,
+      validate: (response: JsonResponse) => T,
+      shareOptions: GetJsonOptions = {},
+    ): Promise<T> {
+      const shareMs = shareOptions.shareMs ?? 0;
+      if (shareMs <= 0) return core(sourceId, url, headers, signal, validate);
+      const key = `${sourceId} ${url.href}`;
+      const kept = shared.get(key);
+      if (kept && kept.expires > now()) return validate(kept.response);
+      // Callers that ask while the request runs join it; it is cancelled only when every one of them has left.
+      const response = await running.run(key, signal, flight =>
+        core(sourceId, url, headers, flight, answer => { validate(answer); return answer; }));
+      if (shared.size >= 200) for (const [other, value] of shared) if (value.expires <= now()) shared.delete(other);
+      if (shared.size >= 200) shared.delete(shared.keys().next().value!);
+      shared.set(key, { response, expires: now() + shareMs });
+      return validate(response);
+    },
+  };
+
+  async function core<T>(
       sourceId: string,
       url: URL,
       headers: Record<string, string>,
@@ -174,8 +239,7 @@ export function createGateway(options: GatewayOptions = {}) {
         settle(local ? "neutral" : "failure", pause);
         throw failure;
       }
-    },
-  };
+  }
 }
 
 export type Gateway = ReturnType<typeof createGateway>;

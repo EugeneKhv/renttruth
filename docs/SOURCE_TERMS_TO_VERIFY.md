@@ -1,0 +1,18 @@
+# Условия источников: что владелец должен проверить
+
+Состояние на 2026-12-15 (этап 8.2). Таблица составлена по чтению страниц на этапе 8.1; «не указано» не означает «разрешено». Пока владелец не прочитал документ и не записал решение ниже, кэш по умолчанию выключен для всего, кроме агрегатов HPD (отдельное решение владельца от 2026-12-15).
+
+Как записать решение: добавить строку в раздел «Решения владельца» этого файла, затем (если решено разрешить) включить кэш конфигурацией: `RENTTRUTH_CITY_CACHE_UNVERIFIED_SOURCES=ny-open-data` (для Open NY кэш и дальше идёт только по проверенным наборам из `dataset-reviews.ts`). В коде отметка `confirmed` не ставится без записи здесь.
+
+| Источник | Что прочитать (ссылка) | Что нужно найти | Что уже известно | Что остаётся неясным |
+|---|---|---|---|---|
+| Open NY (data.ny.gov): наборы `39hk-dx4f`, `i9wp-a4ja`, `2ucp-7wg5`, `9a8c-vfzj` | «OPEN NY Terms of Use»: https://data.ny.gov/dataset/OPEN-NY-Terms-Of-Use/77gx-ii52 (PDF: https://data.ny.gov/download/77gx-ii52/application/pdf) | Коммерческое использование; хранение копий и кэш; публикация производных данных; обязательная атрибуция; ограничения на автоматический доступ | Текст на этапе 8.1 не прочитан (страница отдаёт навигацию, PDF бинарный). Метаданные PDF: создан 2016-03-11 | Всё перечисленное |
+| Health Data NY (health.data.ny.gov): набор `vn5v-hh5r` | Те же условия (подвал портала ведёт на тот же PDF); «Data Policy» Минздрава: http://www.health.ny.gov/about/data_use.htm | То же; плюс правила Минздрава для данных об учреждениях | Страница Data Policy отдаёт 403 автоматическому чтению | Всё перечисленное |
+| NYC Open Data (data.cityofnewyork.us): все остальные наборы блоков | Общие условия: https://www.nyc.gov/home/terms-of-use.page ; FAQ: https://www.nyc.gov/opendata/get-started/FAQs ; страница каждого используемого набора (поле «License» / «Terms of Use») | Лицензия каждого набора; относится ли «no restrictions» к кэшу и коммерческому использованию | FAQ: «There are no restrictions on the use of Open Data.» Общие условия nyc.gov: «All rights are reserved» (о материалах сайта) | Согласование двух утверждений; условия наборов; атрибуция. Можно написать в команду Open Data |
+| FEMA NFHL (hazards.fema.gov, слой 28) | https://www.fema.gov/flood-maps/national-flood-hazard-layer ; руководство https://hazards.fema.gov/femaportal/wps/portal/NFHLWMS ; страница сервиса https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer ; статус https://www.floodmaps.fema.gov/NFHL/status.shtml ; MSC https://msc.fema.gov/portal/resources/ (на этапе 8.1 отвечал 502) | Лицензия и условия сервиса; кэш; лимиты; SLA; нужные оговорки (не для страхового расчёта) | «The NFHL Database and NFHL GIS Services can be used in maps or application that combine the NFHL flood hazard data with basemaps…»; лицензии и SLA на странице сервиса нет | Коммерческое использование, кэш, лимиты, SLA, требуемая оговорка |
+| Socrata (токен и лимиты) | https://dev.socrata.com/docs/app-tokens.html | Действует ли один токен на трёх порталах; числа лимитов | С токеном «we do not throttle … unless … abusive»; без токена «much lower throttling limit», чисел нет | Один токен или три; шаги выпуска (статья поддержки отдаёт 403) |
+| Плитки карты (для режима `style`) | https://openfreemap.org/tos/ ; https://protomaps.com/legal ; https://osmfoundation.org/wiki/Licence/Attribution_Guidelines | Условия выбранного сервера плиток; атрибуция; ODbL | См. `docs/PRODUCTION_READINESS_AUDIT.md`, раздел 5 | Юридическая оценка share-alike ODbL; размер собственного PMTiles |
+
+## Решения владельца
+
+Пока пусто. Формат строки: дата, источник, что прочитано (ссылка и дата чтения), решение (кэш разрешён / запрещён, атрибуция), кто решил.

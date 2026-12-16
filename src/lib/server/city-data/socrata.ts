@@ -24,6 +24,8 @@ export type SocrataDefinition<Item, Data> = {
   /** Returns allow-listed fields only. Anything else never reaches the cache. */
   parseRow(row: Record<string, unknown>, subject: string): Item;
   summarize(items: Item[]): Data;
+  urlRows?: number;
+  shareMs?: number;
 };
 
 export function row(value: unknown): Record<string, unknown> {
@@ -57,6 +59,13 @@ export function querySocrata<Item>(
     maxRows: number;
     query: SocrataQuery;
     parseRow(row: Record<string, unknown>): Item;
+    /**
+     * Several blocks need the same rows of one dataset. They ask for the same URL (`urlRows`: the most any of them
+     * accepts) and the gateway shares one answer between them for `shareMs`; each block still slices to its own
+     * `maxRows` and judges completeness by it, so no block sees more or less than when it asked alone.
+     */
+    urlRows?: number;
+    shareMs?: number;
   },
   dependencies: { gateway: Gateway; appToken?: string },
   signal: AbortSignal,
@@ -69,7 +78,7 @@ export function querySocrata<Item>(
   if (query.group) url.searchParams.set("$group", query.group);
   const order = query.order === undefined ? query.group ?? ":id" : query.order;
   if (order !== null) url.searchParams.set("$order", order);
-  url.searchParams.set("$limit", String(maxRows + 1));
+  url.searchParams.set("$limit", String(Math.max(maxRows, request.urlRows ?? 0) + 1));
 
   const headers: Record<string, string> = { Accept: "application/json" };
   if (dependencies.appToken) headers["X-App-Token"] = dependencies.appToken;
@@ -81,7 +90,7 @@ export function querySocrata<Item>(
       complete: body.length <= maxRows,
       sourceUpdatedAt: lastModified,
     };
-  });
+  }, request.shareMs ? { shareMs: request.shareMs } : {});
 }
 
 export function createSocrataAdapter<Item, Data>(

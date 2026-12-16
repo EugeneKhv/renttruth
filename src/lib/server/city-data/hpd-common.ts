@@ -4,6 +4,7 @@ import { bblId, binId } from "../../nyc-search.ts";
 import type { BuildingContext } from "./contract.ts";
 import { SourceError } from "./errors.ts";
 import type { Gateway } from "./gateway.ts";
+import { hpdBuildingsDataset, registerQuery, registerRows, registerSharing } from "./hpd-register.ts";
 import { optionalText, querySocrata, type SocrataQuery } from "./socrata.ts";
 
 export type HpdDependencies = { gateway: Gateway; appToken?: string; now?: () => number };
@@ -31,9 +32,10 @@ export function createHpdQuery(dependencies: HpdDependencies, signal: AbortSigna
       parseRow: (row: Record<string, unknown>) => Item,
       /** False for the building register: its monthly date says nothing about the records shown. */
       dated = true,
+      sharing: { urlRows?: number; shareMs?: number } = {},
     ): Promise<Item[]> {
       const result = await querySocrata({
-        sourceId: "nyc-open-data", host: "data.cityofnewyork.us", dataset, maxRows, query, parseRow,
+        sourceId: "nyc-open-data", host: "data.cityofnewyork.us", dataset, maxRows, query, parseRow, ...sharing,
       }, dependencies, signal);
       complete &&= result.complete;
       if (dated) updates.push(result.sourceUpdatedAt);
@@ -129,16 +131,13 @@ export function hpdIdentity(query: HpdQuery, building: BuildingContext, dependen
 }
 
 async function lookupIdentity(query: HpdQuery, building: BuildingContext): Promise<Identity> {
-  const records = await query.run("kj4p-ruqc", 50, {
-    select: "buildingid,boroid,block,lot,bin",
-    where: `bin=${binId(building.bin)}`,
-  }, row => {
+  const records = await query.run(hpdBuildingsDataset, registerRows, registerQuery(binId(building.bin)!), row => {
     if (id(row.bin) !== building.bin) throw new SourceError("schema");
     const boro = id(row.boroid);
     const block = id(row.block);
     const lot = id(row.lot);
     return { buildingId: id(row.buildingid), bbl: bblId(boro + block.padStart(5, "0") + lot.padStart(4, "0")) };
-  }, false);
+  }, false, registerSharing);
   const known = new Set([building.baseBbl, building.mapPlutoBbl].filter(Boolean));
   const buildingIds = [...new Set(records
     .filter(record => record.buildingId && (!known.size || (record.bbl !== null && known.has(record.bbl))))

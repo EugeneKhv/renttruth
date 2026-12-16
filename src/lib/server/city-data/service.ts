@@ -4,6 +4,7 @@ import type {
   AdapterResult, BlockDefinition, BlockEnvelope, BuildingContext, CoverageReason, UnavailableReason,
 } from "./contract.ts";
 import { SourceError } from "./errors.ts";
+import { runAsClient } from "./gateway.ts";
 import { ClientSlots, CrawlGuard, Limiter, SingleFlight, within, type CrawlLimits } from "./limits.ts";
 
 type Stored = Extract<AdapterResult, { kind: "data" }> & { retrievedAt: string };
@@ -186,7 +187,8 @@ export function createBlockService(options: BlockServiceOptions) {
       const holder = request.client;
       if (holder && !clientSlots.acquire(holder)) return fallback("busy", 503, 2_000);
       try {
-        const result = await fetchAndStore(block, building, key, signal);
+        // The requests of this load are charged to the client that started it; callers that join a running load pay nothing.
+        const result = await runAsClient(holder, () => fetchAndStore(block, building, key, signal));
         if ("kind" in result && result.kind === "not_applicable") {
           return respond(envelope(block, bin, null, { status: "not_applicable", reason: result.reason }));
         }

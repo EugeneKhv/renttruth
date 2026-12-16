@@ -3,6 +3,7 @@
 // MODE=all        V visitors load every block through the page's two-wide queue (cold, then warm).
 // MODE=gradual    V visitors reveal EIGHT sections each, one every 2.5 s, through the same queue (cold, then warm).
 // MODE=greedy     V-1 normal visitors + one visitor that fires every block at once (no page queue); fairness.
+// MODE=tabs      one aggressive client with four tabs (four buildings, same client key) + V-1 ordinary visitors; fairness of the shared budget.
 // CACHE=default   cache allowed as configured (only reviewed datasets); CACHE=all: hypothetical, every source cacheable.
 // V=1,4,8,16  PAUSE=75 (seconds between V levels so anonymous Socrata throttling does not pollute the next run).
 // Needs --expose-gc for the memory figures. No database is touched; the cache is in memory only.
@@ -30,7 +31,7 @@ async function soda(dataset, params) {
   return (await fetch(url, { signal: AbortSignal.timeout(60_000) })).json();
 }
 const points = [];
-for (let i = 0; i < 16; i += 1) {
+for (let i = 0; i < 20; i += 1) {
   const [reg] = await soda("tesw-yqqr", { $where: `boroid=${(i % 5) + 1} AND lastregistrationdate>'2025-06-01' AND bin>0`, $order: ":id", $limit: "1", $offset: String(500 + i * 61) });
   const bbl = `${reg.boroid}${String(reg.block).padStart(5, "0")}${String(reg.lot).padStart(4, "0")}`;
   const [row] = await soda("64uk-42ks", { $select: "latitude,longitude", $where: `bbl='${bbl}'` });
@@ -43,7 +44,7 @@ const good = s => ["ok", "empty", "partial"].includes(s);
 
 function makeService(visitors, log) {
   const gateway = createGateway({ fetch: (url, init) => { log.requests += 1; log.urls.push(String(url)); log.onUrl?.(String(url)); return fetch(url, init); } });
-  const byBin = new Map(points.slice(0, Math.max(visitors, 1)).map(point => [point.bin, point]));
+  const byBin = new Map(points.map(point => [point.bin, point]));
   const registry = createBlockRegistry({ gateway });
   return createBlockService({
     blocks: registry, cache: createCache(), cacheAllowed,
@@ -80,12 +81,13 @@ for (const visitors of levels) {
   const log = { requests: 0, urls: [] };
   const service = makeService(visitors, log);
   async function visit(index, wave, { greedy = false } = {}) {
-    const { bin } = points[index];
+    if (greedy === "tab") greedy = "tab";
+    const { bin } = points[greedy === "tab" ? index.tab : index];
     const started = Date.now();
     const times = [], outcomes = [];
-    const client = `${wave}-visitor-${index}`;
+    const client = greedy === "tab" ? `${wave}-aggressive` : `${wave}-visitor-${index}`;
     const one = async block => { const a = await service.getBlock({ bin, block, mode: "load", client }); outcomes.push(outcome(a)); times.push(Date.now() - started); };
-    if (greedy) { await Promise.all(allIds.map(one)); return { first: Math.min(...times), all: Math.max(...times), outcomes }; }
+    if (greedy === true) { await Promise.all(allIds.map(one)); return { first: Math.min(...times), all: Math.max(...times), outcomes }; }
     const chosen = mode === "gradual" ? allIds.filter((_, i) => (i + index) % 3 === 0).slice(0, 8) : allIds;
     const queue = new LoadQueue(2);
     await Promise.all(chosen.map((block, i) => new Promise(resolve => setTimeout(() => queue.request({
@@ -95,14 +97,20 @@ for (const visitors of levels) {
   }
   for (const wave of ["cold", "warm"]) {
     const before = log.requests, began = Date.now();
-    const results = await Promise.all(Array.from({ length: visitors }, (_, index) => visit(index, wave, { greedy: mode === "greedy" && index === 0 && visitors > 1 })));
+    const tasks = mode === "tabs"
+      ? [...[0, 1, 2, 3].map(tab => visit({ tab }, wave, { greedy: "tab" })), ...Array.from({ length: visitors - 1 }, (_, i) => visit(4 + i, wave))]
+      : Array.from({ length: visitors }, (_, index) => visit(index, wave, { greedy: mode === "greedy" && index === 0 && visitors > 1 }));
+    const results = await Promise.all(tasks);
     const statuses = results.flatMap(r => r.outcomes);
-    const normal = mode === "greedy" ? results.slice(1) : results;
+    const normal = mode === "greedy" ? results.slice(1) : mode === "tabs" ? results.slice(4) : results;
+    const tabResults = mode === "tabs" ? results.slice(0, 4).flatMap(r => r.outcomes) : [];
     console.log(JSON.stringify({
       mode, cacheMode, visitors, wave, externalRequests: log.requests - before, minuteBudget: `${log.requests}/120`, ...mem(), wallMs: Date.now() - began,
       blocksOk: `${statuses.filter(good).length}/${statuses.length}`,
       firstBlockMs: { p50: quantile(normal.map(r => r.first), 0.5), p95: quantile(normal.map(r => r.first), 0.95) },
       allBlocksMs: { p50: quantile(normal.map(r => r.all), 0.5), p95: quantile(normal.map(r => r.all), 0.95) },
+      aggressiveTabs: mode === "tabs" ? { blocks: tabResults.length, ok: tabResults.filter(good).length } : undefined,
+      normalOk: mode === "tabs" || mode === "greedy" ? `${normal.flatMap(r => r.outcomes).filter(good).length}/${normal.flatMap(r => r.outcomes).length}` : undefined,
       greedyAllMs: mode === "greedy" && visitors > 1 ? results[0].all : undefined,
       notOk: Object.fromEntries([...new Set(statuses.filter(s => !good(s)))].map(s => [s, statuses.filter(x => x === s).length])),
     }));

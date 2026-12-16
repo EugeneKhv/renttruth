@@ -233,9 +233,11 @@ test("an unavailable source fails alone and is never read as an empty area", asy
   assert.equal((await setup({}, { status: { "i9wp-a4ja": 500, "39hk-dx4f": [{ complex_id: "1", stop_name: "A", daytime_routes: "A", gtfs_latitude: "40.75", gtfs_longitude: "-73.99" }] } }).load("transit-nearby")).status, "unavailable");
 });
 
-test("only sources with confirmed terms are cached by default, no snapshot is stored", () => {
-  const config = readCityDataConfig({});
+test("nothing of the amenities is cached by default; with the operator's decision only reviewed datasets are, no snapshot is stored", () => {
   const registry = createBlockRegistry({ gateway: createGateway({}) });
+  const byDefault = readCityDataConfig({});
+  assert.deepEqual(blocks.filter(id => byDefault.cacheAllowed(registry.get(id).source.id, registry.get(id).cacheBasis)), [], "Open NY terms are not confirmed");
+  const config = readCityDataConfig({ RENTTRUTH_CITY_CACHE_UNVERIFIED_SOURCES: "ny-open-data" });
   const cached = blocks.filter(id => config.cacheAllowed(registry.get(id).source.id, registry.get(id).cacheBasis));
   assert.deepEqual(cached, ["transit-nearby", "groceries-nearby"]);
   // The permission is per dataset and per portal: an unreviewed dataset or another portal does not inherit it.

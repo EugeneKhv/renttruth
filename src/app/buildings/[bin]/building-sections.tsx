@@ -67,7 +67,8 @@ function Registration({ data, envelope }: { data: HpdRegistration; envelope: Blo
       <ul className="list-disc pl-5">{data.agents.map(agent => <li key={agent} className="wrap-anywhere">{agent}</li>)}</ul>
       <p className="text-sm text-muted">Business names only, as registered. Owners and individuals are not shown.</p>
     </>}
-    {data.registered && data.agents.length === 0 && <p className="mt-2 text-sm text-muted">No managing agent business is listed in the registration.</p>}
+    {data.registered && data.agents.length === 0 && data.agentsWithheld === 0 && <p className="mt-2 text-sm text-muted">No managing agent business is listed in the registration.</p>}
+    {data.agentsWithheld > 0 && <p className="mt-2 text-sm text-muted">{data.agentsWithheld === 1 ? "One managing agent name is" : `${data.agentsWithheld} managing agent names are`} not shown because it cannot be confirmed to be a company.</p>}
     {limits([
       "A registration lists who answers to HPD. It does not say who owns the building, and it does not say whether the building or any apartment is rent stabilized.",
       "Names of owners and officers are not shown; they are often private people. A small manager can be registered under a personal name; a registration that carries a person's name is not read.",
