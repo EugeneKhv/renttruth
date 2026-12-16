@@ -67,9 +67,9 @@ export function createParkingAdapter(dependencies: AmenityDependencies): BlockAd
           excluded += 1;
           continue;
         }
-        const found = target.get(name) ?? { name, address: null, meters, tags: [], note: null, key: name, meters_: 0 };
+        const found = target.get(name) ?? { name, address: null, meters, latitude, longitude, tags: [], note: null, key: name, meters_: 0 };
         found.meters_ += 1;
-        found.meters = Math.min(found.meters, meters);
+        if (meters < found.meters) Object.assign(found, { meters, latitude, longitude });
         if (hours && !found.tags.includes(hours) && found.tags.length < 3) found.tags.push(hours);
         target.set(name, found);
       }
@@ -200,6 +200,18 @@ export const sportLabels: Record<string, string> = {
 };
 
 /** NYC Parks properties (distance to the nearest edge of the mapped area), athletic facilities and public libraries. */
+/** The centre of the bounding box of a park: only an approximate marker, it can lie outside an irregular park. */
+function boxCentre(value: unknown): { latitude: number; longitude: number } | Record<string, never> {
+  const ring = (value as { coordinates?: unknown[][][][] } | undefined)?.coordinates?.[0]?.[0];
+  if (!Array.isArray(ring)) return {};
+  const xs = ring.map(pair => Number(pair?.[0]));
+  const ys = ring.map(pair => Number(pair?.[1]));
+  if (![...xs, ...ys].every(Number.isFinite) || !xs.length) return {};
+  const longitude = (Math.min(...xs) + Math.max(...xs)) / 2;
+  const latitude = (Math.min(...ys) + Math.max(...ys)) / 2;
+  return inCity(latitude, longitude) ? { latitude, longitude } : {};
+}
+
 export function createParksAdapter(dependencies: AmenityDependencies): BlockAdapter<Amenities> {
   return {
     subjectKey: amenitySubjectKey,
@@ -210,8 +222,9 @@ export function createParksAdapter(dependencies: AmenityDependencies): BlockAdap
       const distance = distanceExpression("multipolygon", point);
       const [parkRows, sportRows, libraryRows] = await Promise.all([
         query.rows({ ...nyc, dataset: parksDataset, maxRows: 120, nearest: true, query: {
-          select: `signname,typecategory,address,${distance} AS d`,
-          where: `${circleIntersects("multipolygon", point, parkRadius)} AND (retired IS NULL OR retired=false)`, order: "d" } }),
+          // One row per park: the distance to its nearest edge and the box around its polygons (for an approximate map marker).
+          select: `signname,typecategory,max(address) AS address,min(${distance}) AS d,extent(multipolygon) AS box`,
+          where: `${circleIntersects("multipolygon", point, parkRadius)} AND (retired IS NULL OR retired=false)`, group: "signname,typecategory", order: "d" } }),
         query.rows({ ...nyc, dataset: athleticDataset, maxRows: 40, nearest: true, query: {
           select: `primary_sport,count(1) AS n,min(${distance}) AS d`,
           where: `${circleIntersects("multipolygon", point, sportsRadius)} AND featurestatus='Active'`, group: "primary_sport", order: "d" } }),
@@ -231,8 +244,9 @@ export function createParksAdapter(dependencies: AmenityDependencies): BlockAdap
           continue;
         }
         // One park is often several mapped polygons with one name: it is one place, at its nearest edge.
+        const centre = boxCentre(row.box);
         const place: Candidate = {
-          name, key: name.toLowerCase(), address: streetAddress(row.address), meters: roundMeters(meters), tags: [],
+          name, key: name.toLowerCase(), address: streetAddress(row.address), meters: roundMeters(meters), tags: [], ...centre,
           note: meters < 5 ? "The point lies inside or at the edge of the mapped area" : null,
         };
         if (parkTypes.has(type)) parks.push({ ...place, tags: [type] });

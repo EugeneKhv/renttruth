@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { LoadQueue } from "@/lib/load-queue";
 import { crimeLabels, nyc311Labels, rodentResultLabels, vacateScopeLabels } from "@/lib/city-labels";
 import type { BlockEnvelope } from "@/lib/server/city-data/contract";
@@ -11,8 +11,11 @@ import type { HpdBedbugs } from "@/lib/server/city-data/hpd-bedbugs";
 import type { HpdVacateOrders, VacateOrder } from "@/lib/server/city-data/hpd-vacate";
 import type { NypdNeighborhoodCrime } from "@/lib/server/city-data/nypd-crime";
 import type { Nyc311 } from "@/lib/server/city-data/nyc311";
-import { amenityBlocks } from "@/lib/amenity-blocks";
+import { amenityBlocks, buildingInfoBlocks, environmentBlocks } from "@/lib/amenity-blocks";
+import type { MapConfig } from "@/lib/map-config";
 import { AmenitiesPanel } from "./amenities-panel";
+import { BuildingInfoPanel, EnvironmentPanel } from "./building-sections";
+import { NeighborhoodMap } from "./neighborhood-map";
 import { LoadSection, pageLoadLimit } from "./city-section";
 import { day, Disclosure, number, Table } from "./housing-panel";
 
@@ -31,8 +34,13 @@ const sections = [
 
 export { pageLoadLimit };
 
-export function CityRecordsPanel({ bin, slots }: { bin: string; slots: Slots }) {
+export function CityRecordsPanel({ bin, slots, coordinates, map }: {
+  bin: string; slots: Slots; coordinates: { latitude: number; longitude: number } | null; map: MapConfig;
+}) {
   const [queue] = useState(() => new LoadQueue(pageLoadLimit));
+  // Answers of the blocks that were loaded: the map reuses them, it never asks a source itself.
+  const [loaded, setLoaded] = useState<Record<string, BlockEnvelope>>({});
+  const report = useCallback((block: string, envelope: BlockEnvelope) => setLoaded(current => current[block] === envelope ? current : { ...current, [block]: envelope }), []);
   // Leaving the page (client navigation or a real page change) cancels waiting and running requests.
   // On a real page change the browser aborts the running ones itself; the waiting ones must not
   // start in their place, so they are dropped first.
@@ -46,8 +54,11 @@ export function CityRecordsPanel({ bin, slots }: { bin: string; slots: Slots }) 
   }, [queue]);
   const enabled = sections.filter(section => slots[section.block]);
   const amenities = amenityBlocks.some(block => slots[block]);
-  if (!enabled.length && !amenities) return null;
+  const building = buildingInfoBlocks.some(block => slots[block]);
+  const environment = environmentBlocks.some(block => slots[block]);
+  if (!enabled.length && !amenities && !building && !environment) return null;
   return <>
+    {building && <BuildingInfoPanel bin={bin} slots={slots} queue={queue} onEnvelope={report} />}
     {enabled.length > 0 && <section aria-labelledby="city-records" className="mt-8 ui-card p-5 sm:p-7">
       <h2 id="city-records" className="display scroll-mt-4 text-2xl">Safety, service requests and pests</h2>
       <p className="mt-2 text-sm text-muted">
@@ -61,7 +72,10 @@ export function CityRecordsPanel({ bin, slots }: { bin: string; slots: Slots }) 
         notApplicable={section.block === "nypd-neighborhood-crime"
           ? "This building has no verified location, so no neighborhood statistics can be shown." : undefined} />)}
     </section>}
-    {amenities && <AmenitiesPanel bin={bin} slots={slots} queue={queue} />}
+    {amenities && <AmenitiesPanel bin={bin} slots={slots} queue={queue} onEnvelope={report} />}
+    {environment && <EnvironmentPanel bin={bin} slots={slots} queue={queue} onEnvelope={report} />}
+    {coordinates && (amenities || environment) && map.mode !== "off"
+      && <NeighborhoodMap config={map} building={coordinates} loaded={loaded} crimeArea={Boolean(slots["nypd-neighborhood-crime"])} />}
   </>;
 }
 

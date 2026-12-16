@@ -4,7 +4,7 @@ import { getCatalogBuildingProfile } from "@/lib/server/building-catalog-profile
 import { binId } from "@/lib/nyc-search";
 import { cache, Suspense } from "react";
 import { ResidentFeedback } from "./resident-feedback";
-import { amenityBlocks } from "@/lib/amenity-blocks";
+import { amenityBlocks, buildingInfoBlocks, environmentBlocks } from "@/lib/amenity-blocks";
 import { CityRecords, recordBlocks } from "./city-records";
 import { HousingConditions } from "./housing-conditions";
 import { isBlockEnabled } from "@/lib/server/city-data/runtime";
@@ -33,6 +33,8 @@ export default async function BuildingPage({ params, searchParams }: PageProps<"
   const housing = isBlockEnabled("hpd-violations") || isBlockEnabled("hpd-complaints");
   const cityRecords = recordBlocks.some(block => isBlockEnabled(block));
   const amenities = amenityBlocks.some(block => isBlockEnabled(block));
+  const buildingInfo = buildingInfoBlocks.some(block => isBlockEnabled(block));
+  const environment = environmentBlocks.some(block => isBlockEnabled(block));
 
   return (
     <main id="main-content" tabIndex={-1} className="frame max-w-3xl py-9 sm:py-14">
@@ -65,6 +67,8 @@ export default async function BuildingPage({ params, searchParams }: PageProps<"
             <a href="#resident-reviews" className="inline-flex min-h-11 items-center underline">Read resident reviews</a>
             {housing && <a href="#housing-conditions" className="inline-flex min-h-11 items-center underline">Housing conditions</a>}
             {cityRecords && <a href="#city-records" className="inline-flex min-h-11 items-center underline">Safety and pests</a>}
+            {buildingInfo && <a href="#building-information" className="inline-flex min-h-11 items-center underline">Building Information</a>}
+            {environment && <a href="#environmental-factors" className="inline-flex min-h-11 items-center underline">Environmental factors</a>}
             {amenities && <a href="#neighborhood-amenities" className="inline-flex min-h-11 items-center underline">Neighborhood &amp; Amenities</a>}
             <a href="#building-record" className="inline-flex min-h-11 items-center underline">Official building details</a>
           </nav>
@@ -76,9 +80,9 @@ export default async function BuildingPage({ params, searchParams }: PageProps<"
               <HousingConditions bin={building.bin} />
             </Suspense>
           )}
-          {(cityRecords || amenities) && (
+          {(cityRecords || amenities || buildingInfo || environment) && (
             <Suspense fallback={<p id="city-records" role="status" className="mt-8 text-muted">Loading city records…</p>}>
-              <CityRecords bin={building.bin} />
+              <CityRecords bin={building.bin} coordinates={building.kind === "building" ? building.coordinates : null} />
             </Suspense>
           )}
           <section aria-labelledby="building-record" className="mt-8 ui-card p-5 sm:p-7">

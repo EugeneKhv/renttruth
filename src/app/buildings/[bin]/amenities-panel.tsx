@@ -13,11 +13,11 @@ import { Disclosure } from "./housing-panel";
 type Slot = { initial: BlockEnvelope | null } | null;
 
 const shown = 5;
-const noLocation = "This building has no verified location, so no nearby places can be shown.";
+export const noLocation = "This building has no verified location, so no nearby places can be shown.";
 
-const distance = (meters: number) => meters >= 1000 ? `${(meters / 1000).toLocaleString("en-US", { maximumFractionDigits: 1 })} km` : `${meters} m`;
+export const distance = (meters: number) => meters >= 1000 ? `${(meters / 1000).toLocaleString("en-US", { maximumFractionDigits: 1 })} km` : `${meters} m`;
 
-function PlaceList({ group }: { group: PlaceGroup }) {
+export function PlaceList({ group, footnote }: { group: PlaceGroup; footnote?: string }) {
   const [all, setAll] = useState(false);
   const title = amenityGroupLabels[group.id] ?? group.id;
   const visible = all ? group.places : group.places.slice(0, shown);
@@ -42,10 +42,11 @@ function PlaceList({ group }: { group: PlaceGroup }) {
       {all ? "Show fewer" : `Show ${group.places.length - shown} more`}
     </button>}
     {group.more && <p className="mt-1 text-xs text-muted">More places exist within this distance; only the nearest are shown.</p>}
+    {footnote && <p className="mt-1 text-xs text-muted">{footnote}</p>}
   </div>;
 }
 
-function Lists({ envelope, children }: { envelope: BlockEnvelope; children?: ReactNode }) {
+export function Lists({ envelope, children }: { envelope: BlockEnvelope; children?: ReactNode }) {
   const data = envelope.data as Amenities;
   return <>
     <p className="mt-2 text-sm text-muted">Distances are straight lines, not walking routes or travel times. Nearest first.</p>
@@ -54,7 +55,7 @@ function Lists({ envelope, children }: { envelope: BlockEnvelope; children?: Rea
   </>;
 }
 
-const limits = (items: string[]) => <Disclosure summary="What this data does and does not show">
+export const limits = (items: string[]) => <Disclosure summary="What this data does and does not show">
   <ul className="list-disc space-y-1 pl-5 text-sm text-muted">{items.map(item => <li key={item}>{item}</li>)}</ul>
 </Disclosure>;
 
@@ -105,7 +106,7 @@ function Groceries({ envelope }: { envelope: BlockEnvelope }) {
     </div>
     {limits([
       "Stores licensed by the State Department of Agriculture and Markets as retail food stores. The list includes supermarkets, delis, convenience stores, pharmacies and specialty shops, so a licence alone does not mean a full grocery.",
-      "The floor area is as reported to the State and is sometimes rounded or wrong. Opening hours, prices and what a store sells are not shown. Only the trade name is used.",
+      "Stores are not sorted by size: the floor area in the State file is unreliable. Opening hours, prices and what a store sells are not shown. Only the trade name is used.",
     ])}
   </Lists>;
 }
@@ -138,7 +139,7 @@ const groups: Array<{ id: string; title: string; entries: Entry[] }> = [
   { id: "parks", title: "Parks & Recreation", entries: [{ block: "parks-nearby", title: "Parks, playgrounds, sports and libraries", action: "Show parks and recreation", render: envelope => <Parks envelope={envelope} /> }] },
 ];
 
-export function AmenitiesPanel({ bin, slots, queue }: { bin: string; slots: Partial<Record<string, Slot>>; queue: LoadQueue }) {
+export function AmenitiesPanel({ bin, slots, queue, onEnvelope }: { bin: string; slots: Partial<Record<string, Slot>>; queue: LoadQueue; onEnvelope?: (block: string, envelope: BlockEnvelope) => void }) {
   const visible = groups.map(item => ({ ...item, entries: item.entries.filter(entry => slots[entry.block]) })).filter(item => item.entries.length);
   if (!visible.length) return null;
   return (
@@ -152,7 +153,7 @@ export function AmenitiesPanel({ bin, slots, queue }: { bin: string; slots: Part
       {visible.map(item => <div key={item.id} className="mt-6 border-t border-line pt-4">
         <h3 className="display text-xl">{item.title}</h3>
         {item.entries.map(entry => <LoadSection key={entry.block} bin={bin} block={entry.block} title={entry.title} action={entry.action} level={4}
-          queue={queue} initial={slots[entry.block]?.initial ?? null} body={entry.render} notApplicable={noLocation} />)}
+          queue={queue} initial={slots[entry.block]?.initial ?? null} body={entry.render} notApplicable={noLocation} onEnvelope={onEnvelope} />)}
       </div>)}
     </section>
   );

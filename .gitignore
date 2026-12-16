@@ -13,6 +13,9 @@
 # testing
 /coverage
 
+# MapLibre worker copied by scripts/copy-maplibre-worker.mjs
+/public/maplibre/
+
 # next.js
 /.next/
 /out/

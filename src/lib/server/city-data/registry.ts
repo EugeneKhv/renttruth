@@ -6,6 +6,13 @@ import type { Gateway } from "./gateway.ts";
 import { createDobComplaintsAdapter, type DobComplaints } from "./dob-complaints.ts";
 import { createDobViolationsAdapter, type DobViolations } from "./dob-violations.ts";
 import { createDohmhRodentsAdapter, type RodentInspections } from "./dohmh-rodents.ts";
+import {
+  createCharacteristicsAdapter, createEnergyAdapter, createPermitsAdapter, createRegistrationAdapter, energyDataset, hpdBuildingsDataset, hpdContactsDataset,
+  hpdRegistrationsDataset, permitsDataset as dobNowPermits, plutoDataset as plutoLots, type BuildingCharacteristics, type BuildingEnergy, type HpdRegistration, type PermitSummary,
+} from "./building-info.ts";
+import {
+  centerlineDataset, createEnvironmentAdapter, createFloodAdapter, femaLayer, plutoDataset as plutoIndustrial, railDataset, type Environment, type FloodZone,
+} from "./environment.ts";
 import { createTransitAdapter, busDataset, entranceDataset, subwayDataset } from "./amenities-transit.ts";
 import { createChildcareAdapter, createSchoolsAdapter, facilitiesDataset, zoneDataset, type Schools } from "./amenities-education.ts";
 import {
@@ -190,7 +197,7 @@ export function createBlockRegistry(dependencies: { gateway: Gateway; appToken?:
   const datasetOn = (host: string, id: string, label: string) => ({ id, label, url: `https://${host}/d/${id}` });
   const nyc = (id: string, label: string) => datasetOn("data.cityofnewyork.us", id, label);
   const openNy = (id: string, label: string) => datasetOn("data.ny.gov", id, label);
-  const amenity = { version: 1, scope: "neighborhood" as const };
+  const amenity = { version: 2, scope: "neighborhood" as const };
   const transit: BlockDefinition<Amenities> = {
     ...amenity, id: "transit-nearby", freshMs: 7 * day, staleMs: 30 * day, cacheBasis: datasetReviewBasis([subwayDataset, entranceDataset, busDataset]),
     source: source("ny-open-data", [
@@ -234,6 +241,46 @@ export function createBlockRegistry(dependencies: { gateway: Gateway; appToken?:
     adapter: createParksAdapter(dependencies),
   };
 
+  // Stage 7: building information and environmental factors. Facts, counts and distances only; nothing is cached by default.
+  const facts = "Facts and counts of the building and its tax lot; no owner, contact person or free text of a record is kept.";
+  const building = { version: 1, scope: "building" as const };
+  const characteristics: BlockDefinition<BuildingCharacteristics> = {
+    ...building, id: "building-characteristics", freshMs: 7 * day, staleMs: 30 * day,
+    source: source("nyc-open-data", [nyc(plutoLots, "Primary Land Use Tax Lot Output (PLUTO) (Department of City Planning)"), nyc(hpdBuildingsDataset, "HPD Buildings Subject to HPD Jurisdiction")], facts),
+    adapter: createCharacteristicsAdapter(dependencies),
+  };
+  const registration: BlockDefinition<HpdRegistration> = {
+    ...building, id: "building-registration", freshMs: 24 * hour, staleMs: 7 * day,
+    source: source("nyc-open-data", [nyc(hpdRegistrationsDataset, "Multiple Dwelling Registrations (HPD)"), nyc(hpdBuildingsDataset, "HPD Buildings Subject to HPD Jurisdiction"), nyc(hpdContactsDataset, "Registration Contacts (HPD)")],
+      "Registration dates, the HPD management program code and the names of businesses registered as managing agent; people and owners are never read or shown."),
+    adapter: createRegistrationAdapter(dependencies),
+  };
+  const energy: BlockDefinition<BuildingEnergy> = {
+    ...building, id: "building-energy", scope: "lot", freshMs: 7 * day, staleMs: 30 * day,
+    source: source("nyc-open-data", [nyc(energyDataset, "NYC Building Energy and Water Data Disclosure for Local Law 84 (2022-Present)")], "Owner-reported energy figures of the tax lot, newest reports first."),
+    adapter: createEnergyAdapter(dependencies),
+  };
+  const permitSummary: BlockDefinition<PermitSummary> = {
+    ...building, id: "building-permits", freshMs: 24 * hour, staleMs: 7 * day,
+    source: source("nyc-open-data", [nyc(dobNowPermits, "DOB NOW: Build - Approved Permits")], "Counts of permits by type for the last three years; descriptions, applicants and owners are not kept."),
+    adapter: createPermitsAdapter(dependencies),
+  };
+  const near = "Nearest mapped features by straight-line distance; names, types and distances only. Nearness does not mean noise or danger.";
+  const environment: BlockDefinition<Environment> = {
+    ...amenity, id: "environment-nearby", freshMs: 24 * hour, staleMs: 7 * day,
+    source: source("nyc-open-data", [
+      nyc(centerlineDataset, "Centerline (Department of Information Technology and Telecommunications)"), nyc(railDataset, "NYC Planimetric Database: Railroad Line"),
+      nyc(facilitiesDataset, "Facilities Database (Department of City Planning)"), nyc(plutoIndustrial, "Primary Land Use Tax Lot Output (PLUTO)"), nyc(dobNowPermits, "DOB NOW: Build - Approved Permits"),
+    ], near),
+    adapter: createEnvironmentAdapter(dependencies),
+  };
+  const flood: BlockDefinition<FloodZone> = {
+    ...amenity, id: "flood-zone", freshMs: 7 * day, staleMs: 30 * day,
+    source: source("fema-nfhl", [{ id: "NFHL-28", label: "FEMA National Flood Hazard Layer: Flood Hazard Zones", url: femaLayer.replace("/query", "") }], "The flood zone code of the map polygon that contains the building's point."),
+    adapter: createFloodAdapter(dependencies),
+  };
+
   return new Map<string, BlockDefinition>(
-    [hpdBuildingFacts, hpdViolations, hpdComplaints, dobViolations, dobComplaints, hpdVacate, nyc311, rodents, bedbugs, nypdCrime, transit, parking, schools, childcare, groceries, healthcare, parks].map(block => [block.id, block as BlockDefinition]));
+    [hpdBuildingFacts, hpdViolations, hpdComplaints, dobViolations, dobComplaints, hpdVacate, nyc311, rodents, bedbugs, nypdCrime, transit, parking, schools, childcare, groceries, healthcare, parks,
+      characteristics, registration, energy, permitSummary, environment, flood].map(block => [block.id, block as BlockDefinition]));
 }

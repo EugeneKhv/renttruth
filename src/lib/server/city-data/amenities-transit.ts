@@ -96,7 +96,7 @@ export function createTransitAdapter(dependencies: AmenityDependencies): BlockAd
           station.accessible && "Marked accessible in MTA data",
         ].filter(Boolean);
         return {
-          name: station.name, address: null, meters: roundMeters(station.meters), key: station.complex,
+          name: station.name, address: null, meters: roundMeters(station.meters), key: station.complex, latitude: station.latitude, longitude: station.longitude,
           note: notes.length ? notes.join(". ") : null, tags: [...station.lines].sort(naturalOrder),
         };
       });
@@ -113,7 +113,7 @@ export function createTransitAdapter(dependencies: AmenityDependencies): BlockAd
           continue;
         }
         const stop = stops.get(id) ?? {
-          name, address: null, meters: roundMeters(haversineMeters(point, latitude, longitude)), tags: [], note: null, key: id, routes: new Set<string>(),
+          name, address: null, latitude, longitude, meters: roundMeters(haversineMeters(point, latitude, longitude)), tags: [], note: null, key: id, routes: new Set<string>(),
         };
         const route = short(row.route_short_name, 12);
         if (route && /^[A-Za-z0-9-]{1,12}$/.test(route)) stop.routes.add(route);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { LoadQueue, type QueueState } from "@/lib/load-queue";
 import type { BlockEnvelope } from "@/lib/server/city-data/contract";
 import { day, Provenance, useBlock } from "./housing-panel";
@@ -9,11 +9,17 @@ import { day, Provenance, useBlock } from "./housing-panel";
 export const pageLoadLimit = 2;
 
 /** One independently loaded section: its button, its place in the page queue, its failure, its provenance. */
-export function LoadSection({ bin, block, title, action, initial, queue, body, level = 3, notApplicable }: {
+export function LoadSection({ bin, block, title, action, initial, queue, body, level = 3, notApplicable, onEnvelope, failureNote }: {
   bin: string; block: string; title: string; action: string; initial: BlockEnvelope | null; queue: LoadQueue;
   body: (envelope: BlockEnvelope) => ReactNode; level?: 3 | 4; notApplicable?: string;
+  /** Called with every new answer, so that other parts of the page (the map) reuse it instead of asking the source again. */
+  onEnvelope?: (block: string, envelope: BlockEnvelope) => void;
+  /** Said next to a failure: what the failure does not mean (for example "no flood risk"). */
+  failureNote?: string;
 }) {
   const state = useBlock(bin, block, initial);
+  const answer = state.envelope;
+  useEffect(() => { if (answer?.data != null) onEnvelope?.(block, answer); }, [answer, block, onEnvelope]);
   const [turn, setTurn] = useState<QueueState>({ phase: "idle" });
   const { envelope, loading, failure } = state;
   const needsLoad = !envelope?.data || envelope.status === "stale";
@@ -33,7 +39,7 @@ export function LoadSection({ bin, block, title, action, initial, queue, body, l
       </div>}
       <p role="status" className="sr-only">{turn.phase === "queued" ? `${title} is waiting for its turn`
         : loading ? `Loading ${title}` : envelope?.data ? `${title} shown` : ""}</p>
-      {failure && <p role="alert" className="mt-2 ui-notice">{failure}</p>}
+      {failure && <p role="alert" className="mt-2 ui-notice">{failure}{failureNote && <> {failureNote}</>}</p>}
       {envelope?.status === "not_applicable" && <p className="mt-2 text-sm text-muted">
         {notApplicable ?? "These records cannot be matched to this building or tax lot with certainty."}
       </p>}

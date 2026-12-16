@@ -20,6 +20,9 @@ export type Place = {
   tags: string[];
   /** One short factual line (entrances, number of meters, floor area). */
   note: string | null;
+  /** Published position of the place (about 1 m), for the map; absent when the source gives only an area. */
+  latitude?: number;
+  longitude?: number;
 };
 
 export type PlaceGroup = {
@@ -229,7 +232,10 @@ export function nearestPlaces(candidates: Candidate[], limit = maxPlaces): { pla
   }
   return {
     total: merged.length,
-    places: merged.slice(0, limit).map(({ name, address, meters, tags, note }) => ({ name, address, meters, tags, note })),
+    places: merged.slice(0, limit).map(({ name, address, meters, tags, note, latitude, longitude }) => ({
+      name, address, meters, tags, note,
+      ...(latitude !== undefined && longitude !== undefined && inCity(latitude, longitude) ? { latitude: Math.round(latitude * 1e5) / 1e5, longitude: Math.round(longitude * 1e5) / 1e5 } : {}),
+    })),
   };
 }
 

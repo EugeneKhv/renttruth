@@ -78,3 +78,6 @@ body {
     width: min(100% - 4rem, 76rem);
   }
 }
+
+/* MapLibre controls: touch-sized buttons. */
+.maplibregl-map .maplibregl-ctrl-group button { width: 44px; height: 44px; }
