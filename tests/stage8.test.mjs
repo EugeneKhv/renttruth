@@ -265,3 +265,45 @@ test("tokens stay out of public output: no NEXT_PUBLIC name, no token in client 
   for (const name of ["SOCRATA_NYC_APP_TOKEN", "SOCRATA_OPEN_NY_APP_TOKEN", "SOCRATA_HEALTH_NY_APP_TOKEN"]) assert.match(example, new RegExp(`^${name}=$`, "m"), "empty in the example");
   assert.ok(!/^RENTTRUTH_SOCRATA_APP_TOKEN=/m.test(example));
 });
+
+// ---- Gateway budget: CITY_DATA_REQUESTS_PER_MINUTE ---------------------------------------------------------------
+test("the request budget defaults to 120 and accepts 720", () => {
+  assert.equal(readCityDataConfig({}).requestsPerMinute, 120);
+  assert.equal(readCityDataConfig({ CITY_DATA_REQUESTS_PER_MINUTE: "" }).requestsPerMinuteIgnored, false);
+  const big = readCityDataConfig({ CITY_DATA_REQUESTS_PER_MINUTE: " 720 " });
+  assert.equal(big.requestsPerMinute, 720);
+  assert.equal(big.requestsPerMinuteIgnored, false);
+  assert.equal(readCityDataConfig({ CITY_DATA_REQUESTS_PER_MINUTE: "60" }).requestsPerMinute, 60);
+  assert.equal(readCityDataConfig({ CITY_DATA_REQUESTS_PER_MINUTE: "1200" }).requestsPerMinute, 1200);
+});
+
+test("an unusable budget value is ignored and the default stays", () => {
+  for (const bad of ["0", "-5", "59", "1201", "100000", "720.5", "1e3", "0x2d0", "abc", "720 requests", "NaN", "Infinity"]) {
+    const config = readCityDataConfig({ CITY_DATA_REQUESTS_PER_MINUTE: bad });
+    assert.equal(config.requestsPerMinute, 120, bad);
+    assert.equal(config.requestsPerMinuteIgnored, true, bad);
+  }
+});
+
+test("the gateway uses the configured budget", async () => {
+  async function spend(perMinute) {
+    let sent = 0;
+    const gateway = createGateway({ fetch: async () => { sent += 1; return Response.json([]); }, now: () => clock.time, maxAttempts: 1, requestsPerMinute: perMinute });
+    for (let i = 0; i < perMinute + 5; i += 1) {
+      // one client per request, so only the shared budget limits the total
+      await runAsClient(`budget-${perMinute}-${i}`, () => gateway.getJson("nyc-open-data", new URL(`https://data.cityofnewyork.us/resource/aaaa-bbbb.json?b=${i}`), {}, new AbortController().signal, () => "ok")).catch(() => {});
+    }
+    return sent;
+  }
+  assert.equal(await spend(120), 120);
+  clock.time += 61_000;
+  assert.equal(await spend(720), 720);
+});
+
+test("the budget variable is server-only", async () => {
+  const { readFileSync } = await import("node:fs");
+  const example = readFileSync(new URL("../.env.example", import.meta.url), "utf8");
+  assert.match(example, /^# CITY_DATA_REQUESTS_PER_MINUTE=120$/m);
+  assert.ok(!/NEXT_PUBLIC_CITY_DATA/.test(example));
+  assert.ok(!JSON.stringify(nextConfig.env ?? {}).includes("CITY_DATA"), "not inlined into the client bundle");
+});

@@ -24,6 +24,23 @@ function portalTokens(environment: Record<string, string | undefined>): SocrataT
   return tokens;
 }
 
+/**
+ * Shared gateway budget (CITY_DATA_REQUESTS_PER_MINUTE). Default 120, the audited safe value.
+ * Bounds: 60 is enough for one cold building (41 external requests) with a margin; 1200 is above the 720 recommended
+ * for the first production start and below the roughly 1700 per minute that the gateway concurrency (8) and the
+ * 8 s timeout can physically send (measured 2026-12-16), so a larger number would not raise throughput, only
+ * remove the guard. Anything else (not a plain decimal integer, out of range) is ignored and the default is used.
+ */
+export const requestsPerMinuteDefault = 120;
+export const requestsPerMinuteRange = { min: 60, max: 1_200 } as const;
+function readRequestsPerMinute(environment: Record<string, string | undefined>) {
+  const raw = environment.CITY_DATA_REQUESTS_PER_MINUTE?.trim();
+  if (!raw) return { value: requestsPerMinuteDefault, ignored: false };
+  const value = /^[0-9]{1,5}$/.test(raw) ? Number(raw) : NaN;
+  const valid = Number.isSafeInteger(value) && value >= requestsPerMinuteRange.min && value <= requestsPerMinuteRange.max;
+  return { value: valid ? value : requestsPerMinuteDefault, ignored: !valid };
+}
+
 function ignoredTokenVariables(environment: Record<string, string | undefined>) {
   const ignored: string[] = Object.values(tokenVariables).filter(name => {
     const value = environment[name]?.trim();
@@ -43,7 +60,12 @@ export function readCityDataConfig(environment: Record<string, string | undefine
   } catch {
     origin = null;
   }
+  const budget = readRequestsPerMinute(environment);
   return {
+    /** Requests per minute for the whole gateway; the per-client limit and the reserve are derived from it. */
+    requestsPerMinute: budget.value,
+    /** True when CITY_DATA_REQUESTS_PER_MINUTE is set but unusable (the default applies). Never the value. */
+    requestsPerMinuteIgnored: budget.ignored,
     /** No block is served unless it is listed here. */
     enabledBlocks: list(environment.RENTTRUTH_CITY_BLOCKS),
     /** Per portal; a value that is not a plausible token is ignored (the portal then works without one). */
