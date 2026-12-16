@@ -21,6 +21,8 @@ const levels = (process.env.V ?? "1,4,8,16").split(",").map(Number);
 const pause = Number(process.env.PAUSE ?? 75);
 const cacheMode = process.env.CACHE ?? "default";
 const config = readCityDataConfig({});
+const appTokens = process.env.TOKEN === "1" ? readCityDataConfig(process.env).appTokens : undefined; // never printed
+globalThis.__statuses = {};
 const cacheAllowed = cacheMode === "all" ? () => true : config.cacheAllowed;
 const registry0 = createBlockRegistry({ gateway: createGateway({}) });
 const allIds = (process.env.BLOCKS ?? [...registry0.keys()].join(",")).split(",");
@@ -43,9 +45,9 @@ const mem = () => { globalThis.gc?.(); const m = process.memoryUsage(); return {
 const good = s => ["ok", "empty", "partial"].includes(s);
 
 function makeService(visitors, log) {
-  const gateway = createGateway({ fetch: (url, init) => { log.requests += 1; log.urls.push(String(url)); log.onUrl?.(String(url)); return fetch(url, init); } });
+  const gateway = createGateway({ ...(process.env.GW ? JSON.parse(process.env.GW) : {}), fetch: (url, init) => { log.requests += 1; log.urls.push(String(url)); log.onUrl?.(String(url)); return fetch(url, init).then(r => { const k = `${new URL(String(url)).host}:${r.status}`; globalThis.__statuses[k] = (globalThis.__statuses[k] ?? 0) + 1; return r; }); } });
   const byBin = new Map(points.map(point => [point.bin, point]));
-  const registry = createBlockRegistry({ gateway });
+  const registry = createBlockRegistry({ gateway, appTokens });
   return createBlockService({
     blocks: registry, cache: createCache(), cacheAllowed,
     loadContext: async bin => ({ bin, baseBbl: byBin.get(bin).bbl, mapPlutoBbl: byBin.get(bin).bbl, coordinates: { latitude: byBin.get(bin).latitude, longitude: byBin.get(bin).longitude }, address: null }),
@@ -105,7 +107,7 @@ for (const visitors of levels) {
     const normal = mode === "greedy" ? results.slice(1) : mode === "tabs" ? results.slice(4) : results;
     const tabResults = mode === "tabs" ? results.slice(0, 4).flatMap(r => r.outcomes) : [];
     console.log(JSON.stringify({
-      mode, cacheMode, visitors, wave, externalRequests: log.requests - before, minuteBudget: `${log.requests}/120`, ...mem(), wallMs: Date.now() - began,
+      mode, cacheMode, visitors, wave, externalRequests: log.requests - before, minuteBudget: `${log.requests}/${JSON.parse(process.env.GW ?? "{}").requestsPerMinute ?? 120}`, ...mem(), wallMs: Date.now() - began,
       blocksOk: `${statuses.filter(good).length}/${statuses.length}`,
       firstBlockMs: { p50: quantile(normal.map(r => r.first), 0.5), p95: quantile(normal.map(r => r.first), 0.95) },
       allBlocksMs: { p50: quantile(normal.map(r => r.all), 0.5), p95: quantile(normal.map(r => r.all), 0.95) },
@@ -116,5 +118,6 @@ for (const visitors of levels) {
     }));
     if (wave === "cold" && visitors === levels[0]) globalThis.__first = true;
   }
+  { const c = process.cpuUsage(); console.log("HTTP statuses so far:", JSON.stringify(globalThis.__statuses), "cpuSec:", ((c.user + c.system) / 1e6).toFixed(1), "peakRssMB:", Math.round(process.resourceUsage().maxRSS / 1024)); }
   if (visitors !== levels.at(-1)) await sleep(pause * 1000);
 }
