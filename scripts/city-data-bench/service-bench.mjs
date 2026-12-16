@@ -31,7 +31,7 @@ const byBin = new Map(sample.map(item => [item.bin, item]));
 const service = createBlockService({
   blocks: createBlockRegistry({ gateway, appToken: token }),
   cache: createCache({ now }),
-  cacheAllowed: (_source, basis) => Boolean(basis),
+  cacheAllowed: (_source, basis) => Boolean(basis) || process.env.CACHE_ALL === "1",
   now,
   loadContext: async bin => ({ bin, baseBbl: byBin.get(bin).bbl, mapPlutoBbl: byBin.get(bin).bbl, coordinates: null, address: null }),
   crawl: { buildingsPerClient: 1_000, buildingsTotal: 10_000 },
@@ -50,7 +50,7 @@ async function phase(label, list) {
     while (queue.length) {
       const item = queue.shift();
       const t = Date.now();
-      const answers = await Promise.all(["hpd-violations", "hpd-complaints"].map(block =>
+      const answers = await Promise.all((process.env.BLOCKS ?? "hpd-violations,hpd-complaints").split(",").map(block =>
         service.getBlock({ bin: item.bin, block, mode: "load", client: `c${records.length % concurrency}` })));
       records.push({ ms: Date.now() - t, statuses: answers.map(answer => answer.envelope?.status ?? answer.error) });
     }

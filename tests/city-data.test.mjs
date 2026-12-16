@@ -65,6 +65,7 @@ function setup(options = {}) {
     loadContext: options.loadContext ?? (async id => buildings.get(id) ?? null),
     cacheAllowed: options.cacheAllowed ?? (() => true),
     crawl: options.crawl,
+    clientConcurrency: options.clientConcurrency,
     failurePauseMs: options.failurePauseMs ?? 0,
     operationTimeoutMs: options.operationTimeoutMs,
   });
@@ -284,9 +285,23 @@ test("block requests leave the shared catalog pool to the rest of the site", asy
     active -= 1;
     return null;
   } });
-  const outcomes = await Promise.all(Array.from({ length: 60 }, () => app.get({ mode: "cached" })));
+  // Different buildings: several blocks of one building share a single catalog read (next test).
+  const outcomes = await Promise.all(Array.from({ length: 60 }, (_, index) => app.get({ mode: "cached", bin: String(1000001 + index) })));
   assert.equal(most, 3);
   assert.equal(outcomes.filter(outcome => outcome.error === "catalog_unavailable").length, 60 - 3 - 32);
+});
+
+test("blocks of one building loaded together share one catalog read", async () => {
+  let reads = 0;
+  const app = setup({ loadContext: async () => {
+    reads += 1;
+    await new Promise(resolve => setTimeout(resolve, 10));
+    return { bin: "1000001", baseBbl: "1000000001", mapPlutoBbl: null, coordinates: null, address: null };
+  } });
+  const outcomes = await Promise.all(Array.from({ length: 60 }, () => app.get({ mode: "cached" })));
+  assert.equal(reads, 1);
+  assert.equal(outcomes.filter(outcome => outcome.error === "catalog_unavailable").length, 0);
+  assert.equal((await app.get({ mode: "cached" }).then(() => reads)), 2, "a later request reads the catalog again, so unpublishing is immediate");
 });
 
 test("a bot with a forged Origin is held by budgets while the ready cache stays available", async () => {
@@ -339,6 +354,30 @@ test("personal data and raw source responses never reach the cache, logs or answ
   assert.equal(written.length, 1);
   assert.deepEqual([drifted.envelope.status, failed.envelope.status], ["unavailable", "unavailable"]);
   assert.doesNotMatch(JSON.stringify([written, app.logs, good, drifted, failed]), /Private Person|4B|ownername/);
+});
+
+test("one client cannot take the shared queue: its share is capped and others are still served", async () => {
+  let running = 0;
+  let most = 0;
+  respond = (request, response) => {
+    most = Math.max(most, running += 1);
+    const asked = new URL(request.url, "http://simulator").searchParams.get("$where").match(/\d+/)[0];
+    setTimeout(() => { running -= 1; ok([{ ...row, bin: asked }])(request, response); }, 60);
+  };
+  const app = setup({ clientConcurrency: 2 });
+  const ids = Array.from({ length: 8 }, (_, index) => String(1000100 + index));
+  ids.forEach(id => app.addBuilding(id));
+  const greedy = ids.slice(0, 6).map(id => app.get({ bin: id, client: "greedy" }));
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const polite = await app.get({ bin: ids[6], client: "polite" });
+  const outcomes = await Promise.all(greedy);
+  assert.equal(polite.envelope.status, "ok", "another visitor is served while the greedy one is at its share");
+  assert.equal(outcomes.filter(outcome => outcome.envelope.status === "ok").length, 2);
+  assert.deepEqual(outcomes.filter(outcome => outcome.envelope.status !== "ok").map(outcome => [outcome.httpStatus, outcome.envelope.coverage.reason]),
+    Array(4).fill([503, "busy"]));
+  assert.ok(most <= 3, "the source saw the greedy client's two loads and the polite one");
+  // Slots are released: the greedy client can load again afterwards.
+  assert.equal((await app.get({ bin: ids[7], client: "greedy" })).envelope.status, "ok");
 });
 
 test("a full queue answers busy without calling the source", async () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { complaintCategoryLabels, openStatusLabels } from "@/lib/hpd-labels";
 import type { BlockEnvelope } from "@/lib/server/city-data/contract";
 import type { HpdComplaints } from "@/lib/server/city-data/hpd-complaints";
@@ -17,23 +17,27 @@ const classRows = [
 /** Longest list shown at once; the rest is summarized by category. */
 const listLimit = 40;
 
-const dayFormat = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
-const day = (value: string | null) => value ? dayFormat.format(new Date(value.slice(0, 10) + "T00:00:00Z")) : "Unknown";
-const number = (value: number) => value.toLocaleString("en-US");
+export const dayFormat = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
+export const day = (value: string | null) => value ? dayFormat.format(new Date(value.slice(0, 10) + "T00:00:00Z")) : "Unknown";
+export const number = (value: number) => value.toLocaleString("en-US");
 const sum = (counts: ClassCounts) => counts.A + counts.B + counts.C + counts.unknown;
 
 const failures: Record<string, string> = {
-  source_error: "HPD data could not be retrieved right now.",
+  source_error: "City data could not be retrieved right now.",
   busy: "The service is busy. Please try again in a moment.",
   limited: "The request limit has been reached. Please try again later.",
 };
 
-function useBlock(bin: string, block: string, initial: BlockEnvelope | null) {
+export function useBlock(bin: string, block: string, initial: BlockEnvelope | null) {
   const [state, setState] = useState<State>({ envelope: initial, loading: false, failure: null });
-  async function load() {
+  const inFlight = useRef(false);
+  /** One request at a time per block; an aborted request (the visitor left or cancelled) is not a failure. */
+  async function load(signal?: AbortSignal) {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setState(current => ({ ...current, loading: true, failure: null }));
     try {
-      const response = await fetch(`/api/buildings/${bin}/blocks/${block}`, { method: "POST" });
+      const response = await fetch(`/api/buildings/${bin}/blocks/${block}`, { method: "POST", signal });
       const body = await response.json() as BlockEnvelope | { error: string };
       if (!("block" in body)) {
         setState(current => ({ ...current, loading: false,
@@ -43,13 +47,15 @@ function useBlock(bin: string, block: string, initial: BlockEnvelope | null) {
       setState({ envelope: body, loading: false,
         failure: body.status === "unavailable" ? failures[body.coverage.reason ?? ""] ?? failures.source_error : null });
     } catch {
-      setState(current => ({ ...current, loading: false, failure: failures.source_error }));
+      setState(current => ({ ...current, loading: false, failure: signal?.aborted ? null : failures.source_error }));
+    } finally {
+      inFlight.current = false;
     }
   }
   return { ...state, load };
 }
 
-type Block = ReturnType<typeof useBlock>;
+export type Block = ReturnType<typeof useBlock>;
 const needsLoad = (block: Block) => !block.envelope?.data || block.envelope.status === "stale";
 
 export function HousingPanel({ bin, violations, complaints }: {
@@ -149,7 +155,7 @@ function Stat({ label, hint, value }: { label: string; hint: string; value: numb
   </div>;
 }
 
-function Table({ caption, head, rows }: { caption: string; head: string[]; rows: Array<[string, ...number[]]> }) {
+export function Table({ caption, head, rows }: { caption: string; head: string[]; rows: Array<[string, ...number[]]> }) {
   return <table className="mt-3 ui-table text-sm">
     <caption className="text-left font-semibold">{caption}</caption>
     <thead><tr className="border-b border-line">
@@ -163,7 +169,7 @@ function Table({ caption, head, rows }: { caption: string; head: string[]; rows:
   </table>;
 }
 
-function Disclosure({ summary, children }: { summary: string; children: ReactNode }) {
+export function Disclosure({ summary, children }: { summary: string; children: ReactNode }) {
   return <details className="mt-3">
     <summary className="cursor-pointer rounded-lg py-2 font-semibold text-pine">{summary}</summary>
     {children}
@@ -293,14 +299,14 @@ function Complaints({ envelope, data }: { envelope: BlockEnvelope; data: HpdComp
   </>;
 }
 
-function Provenance({ envelope }: { envelope: BlockEnvelope }) {
+export function Provenance({ envelope }: { envelope: BlockEnvelope }) {
   return <p className="mt-3 text-sm text-muted">
     Source:{" "}
     {envelope.source.datasets.map(({ id, label, url }, index) => <span key={id}>
       {index > 0 && "; "}
       <a href={url} className="font-semibold text-pine underline underline-offset-4">{label}</a>
     </span>)}
-    {" · "}{envelope.sourceUpdatedAt ? `HPD data updated ${day(envelope.sourceUpdatedAt)}` : "Source update date unavailable"}
+    {" · "}{envelope.sourceUpdatedAt ? `Source data updated ${day(envelope.sourceUpdatedAt)}` : "Source update date unavailable"}
     {" · "}Retrieved {day(envelope.retrievedAt)}
     {envelope.coverage.from && ` · Statistics period ${day(envelope.coverage.from)} to ${day(envelope.coverage.to)}`}
     {" · "}Block version {envelope.version}

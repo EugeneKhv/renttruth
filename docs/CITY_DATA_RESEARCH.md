@@ -126,3 +126,15 @@
 ## Риски
 
 Изменение схем и условий без предупреждения; NYPD Current обновляется раз в квартал; школьные зоны 2024–2025; конвейер ClamAV на Linux ещё не принят.
+
+## Схемы и значения для этапа 4 (проверено 2026-12-15)
+
+Подробности и решения — в CITY_DATA_ARCHITECTURE.md, раздел «Этап 4». Поля и значения, на которые опирается код:
+- 3h2n-5cm9 (DOB BIS): `violation_category` (ACTIVE, DISMISSED, Resolved, HAZARDOUS и т. д.), `issue_date`/`disposition_date` как YYYYMMDD-текст, `boro/block/lot` (лот пятизначный).
+- 6bgk-3dad (ECB): `ecb_violation_status` ACTIVE/RESOLVE, `hearing_status`, `severity` (CLASS - 1…3, Hazardous, Non-Hazardous), даты YYYYMMDD, лот четырёхзначный; даты закрытия нет.
+- 855j-jady (DOB NOW safety): `violation_status` (Active, Dismissed, Cured и др.), `device_type`, `bbl`.
+- eabe-havv (жалобы DOB): `status` ACTIVE/CLOSED, `date_entered` MM/DD/YYYY как текст, BIN есть, участка нет; расшифровки `complaint_category` в открытых данных не найдено (файл DOB не загружен), поэтому категории не показываются.
+- tb8q-a3ar (HPD vacate): `vacate_type` Entire Building/Partial, `actual_rescind_date` пуст у приказов всех лет, признака «действует» нет.
+- erm2-nwe9 (311): ключ `bbl` (текст) и адрес, BIN нет; `status` «Closed» и другие.
+- p937-wjvj (грызуны): `bin`, `bbl`, `result` (8 значений), `inspection_type`; у одного `job_id` несколько визитов; по описанию набора отсутствие записи не означает отсутствие крыс.
+- wz6d-d3jb (клопы): `building_id`, `bin`, `infested_dwelling_unit_count`, `eradicated_unit_count`, `re_infested_dwelling_unit`, период и дата подачи; самоотчёт владельца, при повторной подаче за период действует последняя.

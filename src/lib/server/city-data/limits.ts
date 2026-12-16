@@ -203,3 +203,33 @@ export class SingleFlight<T> {
     });
   }
 }
+
+/**
+ * Limits how many loads one client has running at once, so that a visitor who opens every
+ * section cannot fill the shared queue. Slots are released when the load ends, however it ends.
+ */
+export class ClientSlots {
+  private readonly active = new Map<string, number>();
+  private readonly perClient: number;
+  private readonly maxClients: number;
+
+  constructor(perClient: number, maxClients = 2_000) {
+    this.perClient = perClient;
+    this.maxClients = maxClients;
+  }
+
+  acquire(client: string): boolean {
+    const used = this.active.get(client) ?? 0;
+    if (used >= this.perClient) return false;
+    // Unlimited growth is impossible: at most as many keys as loads in flight.
+    if (used === 0 && this.active.size >= this.maxClients) return false;
+    this.active.set(client, used + 1);
+    return true;
+  }
+
+  release(client: string) {
+    const used = (this.active.get(client) ?? 1) - 1;
+    if (used <= 0) this.active.delete(client);
+    else this.active.set(client, used);
+  }
+}

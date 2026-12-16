@@ -1,0 +1,27 @@
+// Plain-language labels of the stage 4 block categories (ids come from the server adapters).
+export const nyc311Labels: Record<string, { label: string; hint: string }> = {
+  noise: { label: "Noise", hint: "Residential, street, vehicle and other noise requests" },
+  heat: { label: "Heat and hot water", hint: "Handled by HPD" },
+  water_supply: { label: "Water supply and quality", hint: "Handled by DEP" },
+  plumbing: { label: "Plumbing and water leaks", hint: "Handled by HPD" },
+  unsanitary: { label: "Unsanitary conditions", hint: "Handled by HPD" },
+  garbage: { label: "Garbage and dirty conditions", hint: "Handled by DSNY" },
+  rodents: { label: "Rodents", hint: "Handled by DOHMH" },
+  other_housing: { label: "Other housing problems", hint: "Other HPD requests: paint, doors, windows, electric and more" },
+  dob_requests: { label: "Construction and building use", hint: "Requests passed to DOB" },
+  other: { label: "Other", hint: "" },
+};
+
+export const rodentResultLabels: Record<string, string> = {
+  passed: "Passed inspection",
+  active_signs: "Failed: active rat signs",
+  active_signs_and_other: "Failed: active rat signs and another reason",
+  failed_other: "Failed for another reason",
+  bait_applied: "Bait applied (treatment)",
+  monitoring: "Monitoring visit",
+  cleanup_done: "Cleanup done",
+  stoppage_done: "Stoppage done",
+  other: "Another result",
+};
+
+export const vacateScopeLabels = { entire_building: "Entire building", partial: "Part of the building", other: "Scope not recognized" } as const;

@@ -4,7 +4,7 @@ import type {
   AdapterResult, BlockDefinition, BlockEnvelope, BuildingContext, CoverageReason, UnavailableReason,
 } from "./contract.ts";
 import { SourceError } from "./errors.ts";
-import { CrawlGuard, Limiter, SingleFlight, within, type CrawlLimits } from "./limits.ts";
+import { ClientSlots, CrawlGuard, Limiter, SingleFlight, within, type CrawlLimits } from "./limits.ts";
 
 type Stored = Extract<AdapterResult, { kind: "data" }> & { retrievedAt: string };
 
@@ -20,6 +20,8 @@ export type BlockServiceOptions = {
   cacheAllowed(sourceId: string, basis?: string): boolean;
   now?: () => number;
   crawl?: Partial<CrawlLimits>;
+  /** Loads one client may have running at once (default 3); the page itself asks for at most two. */
+  clientConcurrency?: number;
   /** Pause before the same subject is requested again after a failure. */
   failurePauseMs?: number;
   /** Longest a caller waits: catalog, cache, queue, retries and source together. */
@@ -34,11 +36,14 @@ export function createBlockService(options: BlockServiceOptions) {
     windowMs: 10 * 60_000, buildingsPerClient: 30, buildingsTotal: 200, maxClients: 2_000,
     ...options.crawl,
   }, now);
+  const clientSlots = new ClientSlots(options.clientConcurrency ?? 3);
   const failures = new Map<string, { until: number; error: SourceError }>();
   const failurePauseMs = options.failurePauseMs ?? 10_000;
   const operationTimeoutMs = options.operationTimeoutMs ?? 10_000;
   // Leaves part of the shared catalog pool to pages and search.
   const contextLimiter = new Limiter(3, 32);
+  // Several blocks of one building are loaded together: they share one catalog read while it is running.
+  const contexts = new SingleFlight<BuildingContext | null>();
 
   function envelope(
     block: BlockDefinition,
@@ -143,7 +148,8 @@ export function createBlockService(options: BlockServiceOptions) {
       // Checked before the cache so that unpublishing a building takes effect at once.
       let building: BuildingContext | null;
       try {
-        building = await within(contextLimiter.run(signal, () => options.loadContext(bin)), signal);
+        building = await contexts.run(`context:${bin}`, signal,
+          shared => contextLimiter.run(shared, () => options.loadContext(bin)));
       } catch {
         return { kind: "error", httpStatus: 503, error: "catalog_unavailable" };
       }
@@ -175,6 +181,10 @@ export function createBlockService(options: BlockServiceOptions) {
       const wait = guard.admit(request.client ?? "unknown", bin);
       if (wait > 0) return fallback("limited", 429, wait);
 
+      // A client already at its share is asked to retry, so it cannot take the shared queue.
+      // Callers that name no client (internal use) are not capped.
+      const holder = request.client;
+      if (holder && !clientSlots.acquire(holder)) return fallback("busy", 503, 2_000);
       try {
         const result = await fetchAndStore(block, building, key, signal);
         if ("kind" in result && result.kind === "not_applicable") {
@@ -186,6 +196,8 @@ export function createBlockService(options: BlockServiceOptions) {
         if (failure.kind === "budget") return fallback("limited", 429, failure.retryAfterMs);
         if (failure.kind === "queue_full") return fallback("busy", 503, 2_000);
         return fallback("source_error", 503, failure.retryAfterMs);
+      } finally {
+        if (holder) clientSlots.release(holder);
       }
     },
   };

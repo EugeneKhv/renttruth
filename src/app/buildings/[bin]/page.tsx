@@ -4,6 +4,7 @@ import { getCatalogBuildingProfile } from "@/lib/server/building-catalog-profile
 import { binId } from "@/lib/nyc-search";
 import { cache, Suspense } from "react";
 import { ResidentFeedback } from "./resident-feedback";
+import { CityRecords, cityRecordBlocks } from "./city-records";
 import { HousingConditions } from "./housing-conditions";
 import { isBlockEnabled } from "@/lib/server/city-data/runtime";
 
@@ -29,6 +30,7 @@ export default async function BuildingPage({ params, searchParams }: PageProps<"
   const otherAddresses = building.kind === "building"
     ? building.addresses.filter(address => address !== building.primaryAddress) : [];
   const housing = isBlockEnabled("hpd-violations") || isBlockEnabled("hpd-complaints");
+  const cityRecords = cityRecordBlocks.some(block => isBlockEnabled(block));
 
   return (
     <main id="main-content" tabIndex={-1} className="frame max-w-3xl py-9 sm:py-14">
@@ -60,6 +62,7 @@ export default async function BuildingPage({ params, searchParams }: PageProps<"
           <nav aria-label="On this building page" className="mt-3 flex flex-wrap gap-x-5 text-sm font-semibold text-pine">
             <a href="#resident-reviews" className="inline-flex min-h-11 items-center underline">Read resident reviews</a>
             {housing && <a href="#housing-conditions" className="inline-flex min-h-11 items-center underline">Housing conditions</a>}
+            {cityRecords && <a href="#city-records" className="inline-flex min-h-11 items-center underline">Safety and pests</a>}
             <a href="#building-record" className="inline-flex min-h-11 items-center underline">Official building details</a>
           </nav>
           <Suspense fallback={<p id="resident-reviews" role="status" className="mt-6 text-muted">Loading resident reviews and ratings…</p>}>
@@ -68,6 +71,11 @@ export default async function BuildingPage({ params, searchParams }: PageProps<"
           {housing && (
             <Suspense fallback={<p id="housing-conditions" role="status" className="mt-8 text-muted">Loading housing conditions…</p>}>
               <HousingConditions bin={building.bin} />
+            </Suspense>
+          )}
+          {cityRecords && (
+            <Suspense fallback={<p id="city-records" role="status" className="mt-8 text-muted">Loading city records…</p>}>
+              <CityRecords bin={building.bin} />
             </Suspense>
           )}
           <section aria-labelledby="building-record" className="mt-8 ui-card p-5 sm:p-7">
