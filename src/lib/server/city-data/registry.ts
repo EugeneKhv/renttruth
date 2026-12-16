@@ -6,12 +6,20 @@ import type { Gateway } from "./gateway.ts";
 import { createDobComplaintsAdapter, type DobComplaints } from "./dob-complaints.ts";
 import { createDobViolationsAdapter, type DobViolations } from "./dob-violations.ts";
 import { createDohmhRodentsAdapter, type RodentInspections } from "./dohmh-rodents.ts";
+import { createTransitAdapter, busDataset, entranceDataset, subwayDataset } from "./amenities-transit.ts";
+import { createChildcareAdapter, createSchoolsAdapter, facilitiesDataset, zoneDataset, type Schools } from "./amenities-education.ts";
+import {
+  athleticDataset, createGroceriesAdapter, createHealthcareAdapter, createParkingAdapter, createParksAdapter, foodDataset, healthDataset,
+  metersDataset, parksDataset,
+} from "./amenities-places.ts";
+import type { Amenities } from "./amenities-common.ts";
 import { createNypdCrimeAdapter, crimeCurrentDataset, crimeHistoricDataset, crimeRadiusMeters, type NypdNeighborhoodCrime } from "./nypd-crime.ts";
 import { createHpdBedbugsAdapter, type HpdBedbugs } from "./hpd-bedbugs.ts";
 import { createHpdVacateAdapter, type HpdVacateOrders } from "./hpd-vacate.ts";
 import { createNyc311Adapter, type Nyc311 } from "./nyc311.ts";
 import { createHpdComplaintsAdapter, type HpdComplaints } from "./hpd-complaints.ts";
 import { createHpdViolationsAdapter, type HpdViolations } from "./hpd-violations.ts";
+import { datasetReviewBasis } from "./dataset-reviews.ts";
 import { createSocrataAdapter, optionalCount, optionalText } from "./socrata.ts";
 
 /**
@@ -176,6 +184,56 @@ export function createBlockRegistry(dependencies: { gateway: Gateway; appToken?:
     adapter: createNypdCrimeAdapter(dependencies),
   };
 
+  // Stage 6: Neighborhood & Amenities. Names, addresses and straight-line distances only. Only blocks whose
+  // source is "confirmed" (Open NY) are cached by default; the others follow the operator's decision.
+  const places = "Nearest places by straight-line distance from the building; names, addresses and distances only, nothing else is kept.";
+  const datasetOn = (host: string, id: string, label: string) => ({ id, label, url: `https://${host}/d/${id}` });
+  const nyc = (id: string, label: string) => datasetOn("data.cityofnewyork.us", id, label);
+  const openNy = (id: string, label: string) => datasetOn("data.ny.gov", id, label);
+  const amenity = { version: 1, scope: "neighborhood" as const };
+  const transit: BlockDefinition<Amenities> = {
+    ...amenity, id: "transit-nearby", freshMs: 7 * day, staleMs: 30 * day, cacheBasis: datasetReviewBasis([subwayDataset, entranceDataset, busDataset]),
+    source: source("ny-open-data", [
+      openNy(subwayDataset, "MTA Subway Stations"), openNy(entranceDataset, "MTA Subway Entrances and Exits: 2024"), openNy(busDataset, "MTA Bus Stops"),
+    ], places),
+    adapter: createTransitAdapter(dependencies),
+  };
+  const parking: BlockDefinition<Amenities> = {
+    ...amenity, id: "parking-nearby", freshMs: 24 * hour, staleMs: 7 * day,
+    source: source("nyc-open-data", [nyc(metersDataset, "Parking Meters Locations and Status (DOT)")], places),
+    adapter: createParkingAdapter(dependencies),
+  };
+  const schools: BlockDefinition<Schools> = {
+    ...amenity, id: "schools-nearby", freshMs: 7 * day, staleMs: 30 * day,
+    source: source("nyc-open-data", [
+      nyc(facilitiesDataset, "Facilities Database (Department of City Planning)"), nyc(zoneDataset, "School Zones 2024-2025 (Elementary School), historical (DOE)"),
+    ], places),
+    adapter: createSchoolsAdapter(dependencies),
+  };
+  const childcare: BlockDefinition<Amenities> = {
+    ...amenity, id: "childcare-nearby", freshMs: 7 * day, staleMs: 30 * day,
+    source: source("nyc-open-data", [nyc(facilitiesDataset, "Facilities Database (Department of City Planning)")], places),
+    adapter: createChildcareAdapter(dependencies),
+  };
+  const groceries: BlockDefinition<Amenities> = {
+    ...amenity, id: "groceries-nearby", freshMs: 7 * day, staleMs: 30 * day, cacheBasis: datasetReviewBasis([foodDataset]),
+    source: source("ny-open-data", [openNy(foodDataset, "Retail Food Stores (NYS Department of Agriculture and Markets)")], places),
+    adapter: createGroceriesAdapter(dependencies),
+  };
+  const healthcare: BlockDefinition<Amenities> = {
+    ...amenity, id: "healthcare-nearby", freshMs: 7 * day, staleMs: 30 * day,
+    source: source("ny-health-data", [datasetOn("health.data.ny.gov", healthDataset, "Health Facility General Information (NYS Department of Health)")], places),
+    adapter: createHealthcareAdapter(dependencies),
+  };
+  const parks: BlockDefinition<Amenities> = {
+    ...amenity, id: "parks-nearby", freshMs: 7 * day, staleMs: 30 * day,
+    source: source("nyc-open-data", [
+      nyc(parksDataset, "Parks Properties (NYC Parks)"), nyc(athleticDataset, "Athletic Facilities (NYC Parks)"),
+      nyc(facilitiesDataset, "Facilities Database (Department of City Planning)"),
+    ], places),
+    adapter: createParksAdapter(dependencies),
+  };
+
   return new Map<string, BlockDefinition>(
-    [hpdBuildingFacts, hpdViolations, hpdComplaints, dobViolations, dobComplaints, hpdVacate, nyc311, rodents, bedbugs, nypdCrime].map(block => [block.id, block as BlockDefinition]));
+    [hpdBuildingFacts, hpdViolations, hpdComplaints, dobViolations, dobComplaints, hpdVacate, nyc311, rodents, bedbugs, nypdCrime, transit, parking, schools, childcare, groceries, healthcare, parks].map(block => [block.id, block as BlockDefinition]));
 }

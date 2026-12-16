@@ -1,9 +1,11 @@
 import { readCachedBlock } from "@/lib/server/city-data/runtime";
+import { amenityBlocks } from "@/lib/amenity-blocks";
 import { CityRecordsPanel } from "./city-records-panel";
 
-export const cityRecordBlocks = [
+export const recordBlocks = [
   "dob-violations", "dob-complaints", "hpd-vacate-orders", "nyc311-lot-requests", "dohmh-rodents", "hpd-bedbugs", "nypd-neighborhood-crime",
 ] as const;
+export const cityRecordBlocks = [...recordBlocks, ...amenityBlocks] as const;
 
 /** Server-renders only what is already cached; no source is called while the page loads. */
 export async function CityRecords({ bin }: { bin: string }) {

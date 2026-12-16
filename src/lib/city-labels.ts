@@ -33,3 +33,20 @@ export const crimeLabels: Record<string, { label: string; hint: string }> = {
   larceny: { label: "Larceny", hint: "Grand and petit larceny, theft without force (codes 109, 341)" },
   motor_vehicle_theft: { label: "Motor vehicle theft", hint: "Grand larceny of a motor vehicle (code 110)" },
 };
+
+/** Titles of the place lists of the "Neighborhood & Amenities" blocks (ids come from the server adapters). */
+export const amenityGroupLabels: Record<string, string> = {
+  subway: "Subway stations",
+  bus: "Bus stops",
+  street_meters: "Metered street parking",
+  municipal_facilities: "Municipal parking facilities with meters",
+  schools: "Nearest schools",
+  childcare: "Day care and pre-K programs",
+  food_stores: "Nearest licensed food stores",
+  hospitals: "Hospitals",
+  clinics: "Clinics and treatment centers",
+  parks: "Parks",
+  playgrounds: "Playgrounds",
+  sports: "Athletic facilities by sport",
+  libraries: "Public libraries",
+};

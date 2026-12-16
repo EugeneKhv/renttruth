@@ -284,7 +284,7 @@ test("a rejected register lookup is not remembered", async () => {
 test("only the HPD aggregate blocks may be cached without confirmed terms", () => {
   const registry = createBlockRegistry({ gateway: createGateway({ fetch: async () => new Response("[]") }) });
   const config = readCityDataConfig({});
-  const allowed = [...registry.values()].filter(block => config.cacheAllowed(block.source.id, block.cacheBasis))
+  const allowed = [...registry.values()].filter(block => block.scope !== "neighborhood" && config.cacheAllowed(block.source.id, block.cacheBasis))
     .map(block => block.id).sort();
   assert.deepEqual(allowed, ["hpd-complaints", "hpd-violations"]);
   assert.equal(config.cacheAllowed("nyc-open-data"), false);

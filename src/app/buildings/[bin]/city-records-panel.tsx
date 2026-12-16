@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { LoadQueue, type QueueState } from "@/lib/load-queue";
+import { LoadQueue } from "@/lib/load-queue";
 import { crimeLabels, nyc311Labels, rodentResultLabels, vacateScopeLabels } from "@/lib/city-labels";
 import type { BlockEnvelope } from "@/lib/server/city-data/contract";
 import type { DobComplaints } from "@/lib/server/city-data/dob-complaints";
@@ -11,7 +11,10 @@ import type { HpdBedbugs } from "@/lib/server/city-data/hpd-bedbugs";
 import type { HpdVacateOrders, VacateOrder } from "@/lib/server/city-data/hpd-vacate";
 import type { NypdNeighborhoodCrime } from "@/lib/server/city-data/nypd-crime";
 import type { Nyc311 } from "@/lib/server/city-data/nyc311";
-import { day, Disclosure, number, Provenance, Table, useBlock } from "./housing-panel";
+import { amenityBlocks } from "@/lib/amenity-blocks";
+import { AmenitiesPanel } from "./amenities-panel";
+import { LoadSection, pageLoadLimit } from "./city-section";
+import { day, Disclosure, number, Table } from "./housing-panel";
 
 type Slot = { initial: BlockEnvelope | null } | null;
 type Slots = Partial<Record<string, Slot>>;
@@ -26,8 +29,7 @@ const sections = [
   { block: "nypd-neighborhood-crime", title: "Neighborhood Crime Statistics", action: "Show neighborhood statistics" },
 ] as const;
 
-/** At most this many sections load at once on one page; the others wait for their turn. */
-export const pageLoadLimit = 2;
+export { pageLoadLimit };
 
 export function CityRecordsPanel({ bin, slots }: { bin: string; slots: Slots }) {
   const [queue] = useState(() => new LoadQueue(pageLoadLimit));
@@ -43,61 +45,24 @@ export function CityRecordsPanel({ bin, slots }: { bin: string; slots: Slots }) 
     };
   }, [queue]);
   const enabled = sections.filter(section => slots[section.block]);
-  if (!enabled.length) return null;
-  return (
-    <section aria-labelledby="city-records" className="mt-8 ui-card p-5 sm:p-7">
+  const amenities = amenityBlocks.some(block => slots[block]);
+  if (!enabled.length && !amenities) return null;
+  return <>
+    {enabled.length > 0 && <section aria-labelledby="city-records" className="mt-8 ui-card p-5 sm:p-7">
       <h2 id="city-records" className="display scroll-mt-4 text-2xl">Safety, service requests and pests</h2>
       <p className="mt-2 text-sm text-muted">
         Public records of several City agencies. Each part is loaded on its own and describes what
         that agency recorded. The parts overlap (one problem can appear in several of them), so they
         are never added together, and nothing here is a score or a rating of the building.
       </p>
-      {enabled.map(section => <Section key={section.block} bin={bin} section={section} queue={queue}
-        initial={slots[section.block]?.initial ?? null} />)}
-    </section>
-  );
-}
-
-function Section({ bin, section, initial, queue }: {
-  bin: string; section: (typeof sections)[number]; initial: BlockEnvelope | null; queue: LoadQueue;
-}) {
-  const block = useBlock(bin, section.block, initial);
-  const [turn, setTurn] = useState<QueueState>({ phase: "idle" });
-  const { envelope, loading, failure } = block;
-  const needsLoad = !envelope?.data || envelope.status === "stale";
-  return (
-    <div className="mt-6 border-t border-line pt-4" aria-busy={loading}>
-      <h3 className="display text-xl">{section.title}</h3>
-      {needsLoad && turn.phase !== "queued" && <button type="button" className="mt-2 ui-secondary" disabled={loading || turn.phase !== "idle"}
-        onClick={() => queue.request({ key: section.block, run: signal => block.load(signal), onState: setTurn })}>
-        {loading ? "Loading…" : failure ? "Try again" : envelope?.status === "stale" ? "Refresh" : section.action}
-      </button>}
-      {turn.phase === "queued" && <div className="mt-2 flex flex-wrap items-center gap-3">
-        <p className="text-sm text-muted">
-          Waiting for its turn: {turn.ahead} section{turn.ahead === 1 ? "" : "s"} ahead. At most {pageLoadLimit} sections load at a time.
-        </p>
-        <button type="button" className="ui-secondary" onClick={() => queue.cancel(section.block)}>Cancel</button>
-      </div>}
-      <p role="status" className="sr-only">{turn.phase === "queued" ? `${section.title} is waiting for its turn`
-        : loading ? `Loading ${section.title}` : envelope?.data ? `${section.title} shown` : ""}</p>
-      {failure && <p role="alert" className="mt-2 ui-notice">{failure}</p>}
-      {envelope?.status === "not_applicable" && <p className="mt-2 text-sm text-muted">
-        {section.block === "nypd-neighborhood-crime"
-          ? "This building has no verified location, so no neighborhood statistics can be shown."
-          : "These records cannot be matched to this building or tax lot with certainty."}
-      </p>}
-      {envelope?.data != null && <>
-        {envelope.status === "stale" && <p className="mt-2 ui-notice">
-          This is an older copy, retrieved {day(envelope.retrievedAt)}.
-        </p>}
-        {envelope.coverage.state === "partial" && <p className="mt-2 ui-notice">
-          Incomplete: the source holds more records than could be processed. Treat counts as minimums.
-        </p>}
-        <Body block={section.block} envelope={envelope} />
-        <Provenance envelope={envelope} />
-      </>}
-    </div>
-  );
+      {enabled.map(section => <LoadSection key={section.block} bin={bin} block={section.block} title={section.title} action={section.action}
+        queue={queue} initial={slots[section.block]?.initial ?? null}
+        body={envelope => <Body block={section.block} envelope={envelope} />}
+        notApplicable={section.block === "nypd-neighborhood-crime"
+          ? "This building has no verified location, so no neighborhood statistics can be shown." : undefined} />)}
+    </section>}
+    {amenities && <AmenitiesPanel bin={bin} slots={slots} queue={queue} />}
+  </>;
 }
 
 function Body({ block, envelope }: { block: string; envelope: BlockEnvelope }): ReactNode {

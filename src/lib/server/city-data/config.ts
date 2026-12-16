@@ -1,4 +1,5 @@
 // Environment parsing, separate from the wiring so that it can be tested.
+import { datasetReviewCovers, isDatasetReviewBasis } from "./dataset-reviews.ts";
 import { hpdAggregateCacheBasis, sourcePolicies } from "./registry.ts";
 
 function list(value: string | undefined) {
@@ -26,6 +27,8 @@ export function readCityDataConfig(environment: Record<string, string | undefine
     cacheAllowed(sourceId: string, basis?: string) {
       const policy = sourcePolicies[sourceId];
       if (!policy || disabled.has(sourceId)) return false;
+      // A confirmed portal is cached per dataset: a block that names its reviewed datasets needs every one of them reviewed.
+      if (policy.cache === "confirmed" && isDatasetReviewBasis(basis) && !datasetReviewCovers(sourceId, basis!)) return false;
       return policy.cache === "confirmed" || permitted.has(sourceId)
         || (sourceId === "nyc-open-data" && basis === hpdAggregateCacheBasis);
     },

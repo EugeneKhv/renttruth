@@ -4,7 +4,8 @@ import { getCatalogBuildingProfile } from "@/lib/server/building-catalog-profile
 import { binId } from "@/lib/nyc-search";
 import { cache, Suspense } from "react";
 import { ResidentFeedback } from "./resident-feedback";
-import { CityRecords, cityRecordBlocks } from "./city-records";
+import { amenityBlocks } from "@/lib/amenity-blocks";
+import { CityRecords, recordBlocks } from "./city-records";
 import { HousingConditions } from "./housing-conditions";
 import { isBlockEnabled } from "@/lib/server/city-data/runtime";
 
@@ -30,7 +31,8 @@ export default async function BuildingPage({ params, searchParams }: PageProps<"
   const otherAddresses = building.kind === "building"
     ? building.addresses.filter(address => address !== building.primaryAddress) : [];
   const housing = isBlockEnabled("hpd-violations") || isBlockEnabled("hpd-complaints");
-  const cityRecords = cityRecordBlocks.some(block => isBlockEnabled(block));
+  const cityRecords = recordBlocks.some(block => isBlockEnabled(block));
+  const amenities = amenityBlocks.some(block => isBlockEnabled(block));
 
   return (
     <main id="main-content" tabIndex={-1} className="frame max-w-3xl py-9 sm:py-14">
@@ -63,6 +65,7 @@ export default async function BuildingPage({ params, searchParams }: PageProps<"
             <a href="#resident-reviews" className="inline-flex min-h-11 items-center underline">Read resident reviews</a>
             {housing && <a href="#housing-conditions" className="inline-flex min-h-11 items-center underline">Housing conditions</a>}
             {cityRecords && <a href="#city-records" className="inline-flex min-h-11 items-center underline">Safety and pests</a>}
+            {amenities && <a href="#neighborhood-amenities" className="inline-flex min-h-11 items-center underline">Neighborhood &amp; Amenities</a>}
             <a href="#building-record" className="inline-flex min-h-11 items-center underline">Official building details</a>
           </nav>
           <Suspense fallback={<p id="resident-reviews" role="status" className="mt-6 text-muted">Loading resident reviews and ratings…</p>}>
@@ -73,7 +76,7 @@ export default async function BuildingPage({ params, searchParams }: PageProps<"
               <HousingConditions bin={building.bin} />
             </Suspense>
           )}
-          {cityRecords && (
+          {(cityRecords || amenities) && (
             <Suspense fallback={<p id="city-records" role="status" className="mt-8 text-muted">Loading city records…</p>}>
               <CityRecords bin={building.bin} />
             </Suspense>
