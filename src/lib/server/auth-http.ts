@@ -11,6 +11,7 @@ import {
 import { authEnvironment, getAuth } from "./auth.ts";
 import { completeFactor, endFactorSessions, signInPolicy } from "./auth-access.ts";
 import { MailDeliveryError, requireAuthMailTransport } from "./auth-mail.ts";
+import { createWorkLimiter } from "./background-work.ts";
 import { purposeDigest } from "./auth-keys.ts";
 import {
   admitFactor, admitMail, admitMailAddress, admitSignInAttempt, admitSignInPool, authNetworkKey,
@@ -394,6 +395,9 @@ async function handleChallenge(operation: string, body: Record<string, unknown>,
   });
 }
 
+/** Deliveries in progress, including those that outlive their response. */
+export const mailWork = createWorkLimiter(24);
+
 export async function handleAuthRequest(request: Request, operation: string) {
   if (request.method !== "POST" || !allowedOperations.has(operation)) {
     return reply(404, "Not found.");
@@ -450,8 +454,9 @@ export async function handleAuthRequest(request: Request, operation: string) {
     try {
       // The answer must not depend on whether a message was sent: an existing account sends nothing, a new one waits
       // for the SMTP server. Delivery therefore runs against the response floor; a slow delivery finishes in the background.
-      const delivery = (await admitMailAddress(takeQuota, recovering ? "recover" : "register", addressKey))
-        ? withAccountMutation(email, async () => {
+      const admitted = await admitMailAddress(takeQuota, recovering ? "recover" : "register", addressKey);
+      const delivery = admitted
+        ? mailWork.tryRun(() => withAccountMutation(email, async () => {
           if (recovering) {
             await getAuth().api.requestPasswordReset({
               body: { email, redirectTo: origin + buildingIntentHref("/reset-password", intent) },
@@ -459,8 +464,10 @@ export async function handleAuthRequest(request: Request, operation: string) {
           } else {
             await sendRegistrationLink(email, origin, intent);
           }
-        })
+        }))
         : Promise.resolve();
+      // Every slot is busy (a slow mail server): the answer is the same for every address, so it reveals nothing.
+      if (!delivery) return reply(429, "Too many requests. Try again in a few minutes.", 300);
       const settled = delivery.then(() => undefined, (failure: unknown) => ({ failure }));
       const outcome = await Promise.race([settled, setTimeout(Math.max(0, responseFloorMs - (performance.now() - start))).then(() => "late" as const)]);
       if (outcome === "late") {

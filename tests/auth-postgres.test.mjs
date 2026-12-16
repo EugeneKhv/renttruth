@@ -579,7 +579,7 @@ test("PostgreSQL 18.6 auth migration, role isolation and Better Auth integration
     assert.match(sessionCookie(logout), /Max-Age=0/i);
     assert.equal((await (await publicRequest("session-status", {}, headers)).json()).signedIn, false);
 
-    await pinQuota(`account:sign-in:${quotaHash("registration-email:" + address)}`, 3);
+    await pinQuota(`account:sign-in:${quotaHash("registration-email:" + address)}`, 27); // per-account ceiling is 30 per window
     const guesses = await Promise.all(Array.from({ length: 6 }, (_, index) =>
       publicRequest("sign-in", { ...credentials, password: password + "bad" },
         { "X-Forwarded-For": `192.0.2.${index + 1}`, "X-Real-IP": `198.51.100.${index + 1}` })));
@@ -1307,6 +1307,9 @@ async function checkBrowser(t, password, changeAccess, residency, admin, staffCo
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 375, height: 800 } });
   const page = await context.newPage();
   page.setDefaultTimeout(20000);
+  const policyMessages = [];
+  page.on("console", message => { if (/content security policy/i.test(message.text())) policyMessages.push(message.text()); });
+  t.after(() => assert.deepEqual(policyMessages, [], "no CSP violations in the whole browser scenario"));
   const adminSections = ["review-moderation", "complaints", "appeals", "management-replies", "residency-verification", "representatives"];
   async function expectStaffRoute(path, status) {
     const response = await page.request.get(origin + path);

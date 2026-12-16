@@ -281,7 +281,7 @@ test("mail and second-factor pools cannot be spent by one network; per-address l
   for (let i = 0; i < authLimits.mailPerAddress; i += 1) assert.ok(await admitMailAddress(take, "register", "addr"));
   assert.equal(await admitMailAddress(take, "register", "addr"), false);
   const source = read("src/lib/server/auth-http.ts");
-  assert.match(source, /await admitMailAddress\([^)]*\)\)\s*\?\s*withAccountMutation/);
+  assert.match(source, /await admitMailAddress\([^)]*\);\s*const delivery = admitted\s*\?\s*mailWork\.tryRun/);
   assert.match(source, /return reply\(202, recovering \? neutralRecovery : neutralVerification\);\n\s+\}\n\s+if \(!\(error instanceof APIError\)/);
 });
 
@@ -454,4 +454,91 @@ test("the nginx map gives one key to every textual form of a /64", () => {
   assert.equal(key("2001:db8:0:0:0:0:0:9"), key("2001:db8::9"));
   assert.equal(key("2001:db8:0:0:5:6:7:8"), key("2001:db8::5:6:7:8"));
   assert.equal(key("2001:db8:1:2:3:4:5:6"), key("2001:db8:1:2::6"));
+});
+
+// ---- SMTP bounds and background delivery ---------------------------------------------------------------------------
+function hostileServer(onConnect) {
+  const state = { closed: 0, connections: 0 };
+  const server = tls.createServer(good, socket => {
+    state.connections += 1;
+    socket.on("error", () => {});
+    socket.on("close", () => { state.closed += 1; });
+    onConnect(socket);
+  });
+  server.on("tlsClientError", () => {});
+  return new Promise(resolve => server.listen(0, "127.0.0.1", () => resolve({ server, port: server.address().port, state })));
+}
+const closedWithin = async (state, ms) => { const end = Date.now() + ms; while (state.closed < 1 && Date.now() < end) await new Promise(r => setTimeout(r, 20)); return state.closed; };
+
+test("SMTP: an endless multi-line reply is cut off at the line cap and the connection is closed", { skip: !canTls }, async () => {
+  const { server, port, state } = await hostileServer(socket => {
+    const timer = setInterval(() => socket.write("220-more\r\n"), 1);
+    socket.on("close", () => clearInterval(timer));
+  });
+  try {
+    const started = Date.now();
+    await assert.rejects(sendSmtp(base(port, { timeoutMs: 10_000 }), message), error => error.kind === "protocol" && error.message === "Mail delivery failed");
+    assert.ok(Date.now() - started < 3_000, "the cap, not the timeout, ended it");
+    assert.equal(await closedWithin(state, 2_000), 1);
+  } finally { server.close(); }
+});
+
+test("SMTP: one oversized reply line is cut off and the connection is closed", { skip: !canTls }, async () => {
+  const { server, port, state } = await hostileServer(socket => socket.write("220 " + "x".repeat(200_000) + "\r\n"));
+  try {
+    await assert.rejects(sendSmtp(base(port, { timeoutMs: 10_000 }), message), error => error.kind === "protocol");
+    assert.equal(await closedWithin(state, 2_000), 1);
+  } finally { server.close(); }
+});
+
+test("SMTP: a server that drips bytes cannot outlast the overall deadline (idle timeout alone would not fire)", { skip: !canTls }, async () => {
+  const { server, port, state } = await hostileServer(socket => {
+    const timer = setInterval(() => socket.write("2"), 100); // never a full line, never idle for 300 ms
+    socket.on("close", () => clearInterval(timer));
+  });
+  try {
+    const started = Date.now();
+    await assert.rejects(sendSmtp(base(port, { timeoutMs: 300 }), message), error => error.kind === "timeout");
+    const took = Date.now() - started;
+    assert.ok(took >= 1_000 && took < 3_000, "ended by the deadline of four timeouts, took " + took);
+    assert.equal(await closedWithin(state, 2_000), 1);
+  } finally { server.close(); }
+});
+
+test("SMTP: a silent server ends by timeout and a refused connection by a connection error", { skip: !canTls }, async () => {
+  const { server, port, state } = await hostileServer(() => {});
+  try {
+    await assert.rejects(sendSmtp(base(port, { timeoutMs: 300 }), message), error => error.kind === "timeout" || error.kind === "greeting");
+    assert.equal(await closedWithin(state, 2_000), 1);
+  } finally { server.close(); }
+  await assert.rejects(sendSmtp(base(port, { timeoutMs: 300 }), message), error => error instanceof MailDeliveryError);
+});
+
+test("the work limiter bounds background deliveries, frees slots when work ends or fails, and tolerates synchronous throws", async () => {
+  const { createWorkLimiter } = await import("../src/lib/server/background-work.ts");
+  const limiter = createWorkLimiter(3);
+  const releases = [];
+  const started = Array.from({ length: 10 }, () => limiter.tryRun(() => new Promise(resolve => releases.push(resolve))));
+  assert.equal(started.filter(Boolean).length, 3);
+  assert.equal(limiter.running, 3);
+  releases.shift()();
+  await started[0];
+  assert.equal(limiter.running, 2);
+  assert.ok(limiter.tryRun(async () => { throw new Error("late failure"); })?.catch(() => {}));
+  await new Promise(r => setTimeout(r, 5));
+  assert.equal(limiter.running, 2);
+  await assert.rejects(limiter.tryRun(() => { throw new Error("sync"); }), /sync/);
+  assert.equal(limiter.running, 2);
+  releases.forEach(release => release());
+  await Promise.all(started.filter(Boolean));
+  assert.equal(limiter.running, 0);
+});
+
+test("the mail path answers busy when every delivery slot is taken and runs delivery against the response floor", () => {
+  const source = read("src/lib/server/auth-http.ts");
+  assert.match(source, /createWorkLimiter\(\d+\)/);
+  assert.match(source, /mailWork\.tryRun\(/);
+  assert.match(source, /if \(!delivery\) return reply\(429/);
+  assert.match(source, /Promise\.race\(\[settled, setTimeout\(/);
+  assert.match(source, /outcome === "late"/);
 });

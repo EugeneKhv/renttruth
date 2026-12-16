@@ -58,7 +58,10 @@ export async function checkPublicUi(browser, origin) {
   });
   try {
     const page = await context.newPage();
-    await page.goto(origin);
+    const policyMessages = [];
+    page.on("console", message => { if (/content security policy/i.test(message.text())) policyMessages.push(message.text()); });
+    const home = await page.goto(origin);
+    assert.match(home.headers()["content-security-policy"] ?? "", /default-src/, "the production CSP is served with the page");
     const main = page.getByRole("main");
     await page.keyboard.press("Tab");
     const skip = page.getByRole("link", { name: "Skip to main content" });
@@ -84,6 +87,7 @@ export async function checkPublicUi(browser, origin) {
       await checkFinalUi(page, name);
     }
     assertFinalUiAccessibility();
+    assert.deepEqual(policyMessages, [], "the page and its scripts, styles and map do not violate the CSP");
   } finally {
     await context.close();
   }
