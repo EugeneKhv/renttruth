@@ -387,7 +387,7 @@ test("nginx logs keep no query string, no identifiers in paths and only a coarse
 
 test("the nginx /64 map groups IPv6 addresses of one /64 and leaves IPv4 alone", () => {
   const body = nginx.match(/map \$remote_addr \$rt_client \{([\s\S]*?)\n\}/)[1];
-  const rules = [...body.matchAll(/^\s*~(\S+)\s+(\S+);/gm)].map(match => [new RegExp(match[1]), match[2]]);
+  const rules = [...body.matchAll(/^\s*'~([^']+)'\s+(\S+);/gm)].map(match => [new RegExp(match[1]), match[2]]);
   const key = address => { for (const [rule, value] of rules) { const match = rule.exec(address); if (match) return value.replace(/;$/, "").replace(/\$(\d)/g, (_, n) => match[n]); } return address; };
   const same = [
     ["2001:db8:1:2:aaaa:bbbb:cccc:dddd", "2001:db8:1:2:1:2:3:4", "2001:db8:1:2::5"],
@@ -448,7 +448,7 @@ test("SMTP: dot-stuffing and reply-line cap", async () => {
 
 test("the nginx map gives one key to every textual form of a /64", () => {
   const body = nginx.match(/map \$remote_addr \$rt_client \{([\s\S]*?)\n\}/)[1];
-  const rules = [...body.matchAll(/^\s*~(\S+)\s+(\S+);/gm)].map(match => [new RegExp(match[1]), match[2]]);
+  const rules = [...body.matchAll(/^\s*'~([^']+)'\s+(\S+);/gm)].map(match => [new RegExp(match[1]), match[2]]);
   const key = address => { for (const [rule, value] of rules) { const m = rule.exec(address); if (m) return value.replace(/\$(\d)/g, (_, n) => m[n]); } return address; };
   assert.equal(key("2001:db8:1:0:0:0:0:9"), key("2001:db8:1::9"));
   assert.equal(key("2001:db8:0:0:0:0:0:9"), key("2001:db8::9"));
