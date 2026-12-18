@@ -9,7 +9,7 @@ import { moderationReasons, moderationStatuses } from "@/lib/review-moderation";
 import AccountPage from "../../account-page";
 import WithdrawReview from "./withdraw-review";
 
-export const metadata = { title: "My reviews | RentTruth" };
+export const metadata = { title: "My reviews | RentInside" };
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";

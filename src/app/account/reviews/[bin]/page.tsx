@@ -9,7 +9,7 @@ import { loadReviewEditor } from "@/lib/server/review-editor";
 import AccountPage from "../../../account-page";
 import ReviewForm from "./review-form";
 
-export const metadata = { title: "Write a review | RentTruth" };
+export const metadata = { title: "Write a review | RentInside" };
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";

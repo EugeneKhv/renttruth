@@ -1468,7 +1468,7 @@ async function checkBrowser(t, password, changeAccess, residency, admin, staffCo
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   assert.ok(!(await (await page.request.get(origin + "/buildings/" + syntheticBin)).text()).includes(reviewText));
   await page.getByRole("button", { name: "Sign Out", exact: true }).click();
-  await page.getByRole("heading", { name: "Sign in to RentTruth" }).waitFor();
+  await page.getByRole("heading", { name: "Sign in to RentInside" }).waitFor();
   const signedOutEditor = await page.request.get(origin + "/account/reviews/" + syntheticBin);
   assert.ok(!(await signedOutEditor.text()).includes(reviewText));
   await page.goto(origin + "/sign-in?review=https%3A%2F%2Fexample.invalid");
@@ -1563,7 +1563,7 @@ async function checkBrowser(t, password, changeAccess, residency, admin, staffCo
   await page.getByRole("status").getByText(/Password changed/).waitFor();
   assert.equal((await other.request.get(origin + "/account", { maxRedirects: 0 })).status(), 307);
   await page.getByRole("button", { name: "Sign out on all devices", exact: true }).click();
-  await page.getByRole("heading", { name: "Sign in to RentTruth" }).waitFor();
+  await page.getByRole("heading", { name: "Sign in to RentInside" }).waitFor();
   assert.deepEqual(await context.cookies(), []);
   assert.equal((await other.request.get(origin + "/account", { maxRedirects: 0 })).status(), 307);
   await signIn(changedPassword);
@@ -1577,7 +1577,7 @@ async function checkBrowser(t, password, changeAccess, residency, admin, staffCo
   await page.getByRole("checkbox", { name: "I saved my recovery codes." }).check();
   await page.getByLabel("Authenticator code").fill(await otpCode(key));
   await page.getByRole("button", { name: "Confirm setup" }).click();
-  await page.getByRole("heading", { name: "Sign in to RentTruth" }).waitFor();
+  await page.getByRole("heading", { name: "Sign in to RentInside" }).waitFor();
   await changeAccess("set-role", "browser@example.test", "moderator");
   await page.getByLabel("Email address").fill("browser@example.test");
   await page.getByLabel("Password", { exact: true }).fill(changedPassword);

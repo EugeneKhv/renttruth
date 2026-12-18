@@ -33,7 +33,7 @@ export default function AdminShell({ current, policy, children }: {
   return <div className="frame py-6 sm:py-10">
     <header className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-b border-line pb-4">
       <Link href="/admin" prefetch={false} className="inline-flex min-h-11 items-center font-bold tracking-tight text-pine">
-        RentTruth Administration
+        RentInside Administration
       </Link>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <span className="rounded-full border border-line bg-white px-3 py-1 text-sm font-semibold text-pine">

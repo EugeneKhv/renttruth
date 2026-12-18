@@ -82,7 +82,7 @@ export default function Home() {
           <div className="border-t border-white/25 pt-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-7">
             <span className="text-[#bbdfc6]"><Icon name="shield" /></span>
             <h3 className="mt-3 font-bold">Verified renter reviews</h3>
-            <p className="mt-2 text-sm leading-relaxed text-[#e4efe8]">RentTruth verifies residency before publication and omits author names from published reviews. An overall rating requires five independent verified reviews.</p>
+            <p className="mt-2 text-sm leading-relaxed text-[#e4efe8]">RentInside verifies residency before publication and omits author names from published reviews. An overall rating requires five independent verified reviews.</p>
           </div>
           <div className="border-t border-white/25 pt-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-7">
             <span className="text-[#bbdfc6]"><Icon name="records" /></span>

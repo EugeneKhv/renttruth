@@ -15,12 +15,12 @@ export { MailDeliveryError };
 const testMail = new Map<AuthMail["kind"], AuthMail>();
 
 const subjects: Record<AuthMail["kind"], string> = {
-  verification: "Confirm your RentTruth email address",
-  "password-reset": "Reset your RentTruth password",
+  verification: "Confirm your RentInside email address",
+  "password-reset": "Reset your RentInside password",
 };
 const intros: Record<AuthMail["kind"], string> = {
-  verification: "Open this link to confirm your email address and finish creating your RentTruth account:",
-  "password-reset": "Open this link to choose a new RentTruth password. It expires in 30 minutes:",
+  verification: "Open this link to confirm your email address and finish creating your RentInside account:",
+  "password-reset": "Open this link to choose a new RentInside password. It expires in 30 minutes:",
 };
 
 let smtp: { config: SmtpConfig } | undefined;

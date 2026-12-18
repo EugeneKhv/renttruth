@@ -3,7 +3,7 @@ import { readBuildingIntent } from "@/lib/building-intent";
 import AccountForm from "../account-form";
 import AccountPage from "../account-page";
 
-export const metadata: Metadata = { title: "Reset Password | RentTruth", referrer: "no-referrer" };
+export const metadata: Metadata = { title: "Reset Password | RentInside", referrer: "no-referrer" };
 
 export default async function ResetPasswordPage({ searchParams }: PageProps<"/reset-password">) {
   const intent = readBuildingIntent(await searchParams);

@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-export const metadata: Metadata = { title: "Administration | RentTruth", referrer: "no-referrer" };
+export const metadata: Metadata = { title: "Administration | RentInside", referrer: "no-referrer" };
 
 export default function AdminLayout({ children }: { children: ReactNode }) {
   return children;

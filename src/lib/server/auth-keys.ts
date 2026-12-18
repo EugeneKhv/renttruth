@@ -1,6 +1,6 @@
 // One key per purpose, derived from BETTER_AUTH_SECRET with HKDF, so that a value computed for one purpose
 // (for example a rate-limit key) can never be reused as, or confused with, another. Better Auth itself uses the
-// secret directly for its own cookies and encrypted fields; everything RentTruth derives goes through here.
+// secret directly for its own cookies and encrypted fields; everything RentInside derives goes through here.
 import { createHmac, hkdfSync } from "node:crypto";
 
 const cache = new Map<string, Buffer>();

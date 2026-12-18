@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-export const metadata = { title: "Page not found | RentTruth" };
+export const metadata = { title: "Page not found | RentInside" };
 
 export default function NotFound() {
   return <main id="main-content" tabIndex={-1} className="frame max-w-3xl py-9 sm:py-14">
@@ -12,7 +12,7 @@ export default function NotFound() {
           Find a building
         </Link>
         <Link href="/" className="ui-secondary">
-          Back to RentTruth
+          Back to RentInside
         </Link>
       </div>
     </section>

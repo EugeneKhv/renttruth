@@ -17,7 +17,7 @@ export async function generateMetadata({ params }: PageProps<"/buildings/[bin]">
   const { bin } = await params;
   const profile = await loadProfile(bin);
   return { title: profile?.kind === "building" && profile.primaryAddress
-    ? profile.primaryAddress + " | RentTruth" : "Building profile | RentTruth" };
+    ? profile.primaryAddress + " | RentInside" : "Building profile | RentInside" };
 }
 
 export default async function BuildingPage({ params, searchParams }: PageProps<"/buildings/[bin]">) {
@@ -38,7 +38,7 @@ export default async function BuildingPage({ params, searchParams }: PageProps<"
 
   return (
     <main id="main-content" tabIndex={-1} className="frame max-w-3xl py-9 sm:py-14">
-      <Link href="/#building-address" className="text-sm font-semibold text-pine underline underline-offset-4">Back to RentTruth search</Link>
+      <Link href="/#building-address" className="text-sm font-semibold text-pine underline underline-offset-4">Back to RentInside search</Link>
       {building.kind === "unavailable" ? (
         <section aria-labelledby="catalog-unavailable" className="mt-7 ui-card p-6">
           <h1 id="catalog-unavailable" className="display text-3xl">Building details unavailable</h1>

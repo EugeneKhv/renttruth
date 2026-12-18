@@ -75,9 +75,9 @@ export async function checkPublicUi(browser, origin) {
     await checkFinalUi(page, "home");
 
     for (const [path, name, title] of [
-      ["/sign-up", "signup", "Create an account | RentTruth"],
-      ["/sign-in", "signin", "Sign In | RentTruth"],
-      ["/forgot-password", "forgot", "Forgot Password | RentTruth"],
+      ["/sign-up", "signup", "Create an account | RentInside"],
+      ["/sign-in", "signin", "Sign In | RentInside"],
+      ["/forgot-password", "forgot", "Forgot Password | RentInside"],
     ]) {
       const response = await page.goto(origin + path);
       assert.equal(response.status(), 200);

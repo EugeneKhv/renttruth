@@ -44,7 +44,7 @@ export default function DeleteAccountPanel({
     <section aria-labelledby="delete-account-title" className="mt-6 border-t border-line pt-5">
       <h2 id="delete-account-title" className="display text-2xl">Delete Account</h2>
       <p id="delete-account-warning" className="mt-2 text-sm text-muted">
-        This permanently deletes your RentTruth account and signs you out on all devices. You cannot undo it.
+        This permanently deletes your RentInside account and signs you out on all devices. You cannot undo it.
       </p>
       {admin && <p className="mt-2 text-sm text-muted">Another active administrator must remain before you can delete this account.</p>}
       <form onSubmit={submit} method="post" action="/api/auth/delete-account" aria-describedby="delete-account-warning"

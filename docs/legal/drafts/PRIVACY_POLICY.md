@@ -1,4 +1,4 @@
-# RentTruth Privacy Policy
+# RentInside Privacy Policy
 
 > **DRAFT — NOT APPROVED FOR PUBLICATION.** For owner and counsel review. Not legal advice. Not published. Statements marked [CONFIRM] must be checked against the deployed system before publication. Text in [BRACKETS] must be completed.
 
@@ -7,7 +7,7 @@ Operator: [LEGAL ENTITY NAME], [ADDRESS]. Privacy contact: [PRIVACY EMAIL].
 
 ## 1. What this policy covers
 
-This policy explains what information RentTruth collects, why, how long we keep it, and your choices. RentTruth lets people read information about New York City residential buildings and lets verified residents publish reviews.
+This policy explains what information RentInside collects, why, how long we keep it, and your choices. RentInside lets people read information about New York City residential buildings and lets verified residents publish reviews.
 
 ## 2. Information we collect
 

@@ -9,13 +9,13 @@ import { moderationReasons, moderationStatuses } from "@/lib/review-moderation";
 import AccountPage from "../../account-page";
 import CaseworkForm from "../../casework-form";
 
-export const metadata = { title: "Management representation | RentTruth" };
+export const metadata = { title: "Management representation | RentInside" };
 
 export const dynamic = "force-dynamic";
 
 type Authority = MyCasework["authorities"][number];
 const authorityStatuses = {
-  pending: { label: "Pending review", detail: "RentTruth is checking this request. You can submit responses after verification." },
+  pending: { label: "Pending review", detail: "RentInside is checking this request. You can submit responses after verification." },
   verified: { label: "Verified", detail: "You can submit official responses for this building." },
   suspended: { label: "Suspended", detail: "Official responses are paused while this authority is suspended." },
   revoked: { label: "Revoked", detail: "This authority has been withdrawn. You can no longer submit responses for this building." },
@@ -29,7 +29,7 @@ function authorityStatus(authority: Authority) {
 
 function AuthorityRequest({ bin }: { bin: string | null }) {
   return <>
-    <p className="mt-3 text-muted">RentTruth checks your role through an independently verified business contact.</p>
+    <p className="mt-3 text-muted">RentInside checks your role through an independently verified business contact.</p>
     <div className="mt-4">
       <CaseworkForm operation="management-authority" button="Request verification">
         <label className="block">Building BIN <input name="bin" className={caseInput} required pattern="[1-5][0-7][0-9]{5}" defaultValue={bin ?? ""} /></label>

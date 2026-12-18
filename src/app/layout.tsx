@@ -4,8 +4,16 @@ import AccountNavigation, { SiteFooter } from "./account-navigation";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "RentTruth | Know the building before you sign the lease",
+  title: "RentInside | Know the building before you sign the lease",
   description: "Independent renter information for New York City apartment buildings, informed by verified residents and official city records.",
+  applicationName: "RentInside",
+  openGraph: {
+    type: "website",
+    siteName: "RentInside",
+    locale: "en_US",
+    title: "RentInside | Know the building before you sign the lease",
+    description: "Independent renter information for New York City apartment buildings, informed by verified residents and official city records.",
+  },
 };
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {

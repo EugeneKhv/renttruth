@@ -102,7 +102,7 @@ function Groceries({ envelope }: { envelope: BlockEnvelope }) {
   return <Lists envelope={envelope}>
     <div className="mt-4">
       <h4 className="font-semibold">Pharmacies</h4>
-      <p className="mt-1 text-sm text-muted">Pharmacy information is not yet available in RentTruth, so none are shown here. That does not mean there are none nearby.</p>
+      <p className="mt-1 text-sm text-muted">Pharmacy information is not yet available in RentInside, so none are shown here. That does not mean there are none nearby.</p>
     </div>
     {limits([
       "Stores licensed by the State Department of Agriculture and Markets as retail food stores. The list includes supermarkets, delis, convenience stores, pharmacies and specialty shops, so a licence alone does not mean a full grocery.",

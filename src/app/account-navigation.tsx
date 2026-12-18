@@ -63,7 +63,7 @@ export default function AccountNavigation() {
               <path d="M3 21h18M5 21V8l7-5 7 5v13M9 21v-4h6v4M9 10h1m4 0h1m-6 3h1m4 0h1" />
             </svg>
           </span>
-          RentTruth
+          RentInside
         </Link>
         <nav aria-label="Main navigation" className="flex flex-wrap items-center gap-x-4 sm:mr-auto">
           <Link href="/#building-address" className={navLink}>Building search</Link>
@@ -95,8 +95,8 @@ export function SiteFooter() {
   if (isAdministration(usePathname())) return null;
   return <footer className="border-t border-line">
     <div className="frame flex flex-wrap items-center justify-between gap-x-6 py-3 text-sm">
-      <Link href="/" className={navLink}>RentTruth</Link>
-      <nav aria-label="About RentTruth" className="flex flex-wrap gap-x-5">
+      <Link href="/" className={navLink}>RentInside</Link>
+      <nav aria-label="About RentInside" className="flex flex-wrap gap-x-5">
         <Link href="/#how-it-works" className={navLink}>How it works</Link>
         <Link href="/#categories" className={navLink}>What renters review</Link>
       </nav>

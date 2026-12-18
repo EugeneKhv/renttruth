@@ -4,7 +4,7 @@ import { requireStaffSession } from "@/lib/server/staff-session";
 import AdminShell, { adminHref, availableSections } from "./admin-shell";
 import QueueOverview from "./queue-overview";
 
-export const metadata = { title: "Administration dashboard | RentTruth" };
+export const metadata = { title: "Administration dashboard | RentInside" };
 
 export default async function AdminDashboard() {
   const { policy, session } = await requireStaffSession();

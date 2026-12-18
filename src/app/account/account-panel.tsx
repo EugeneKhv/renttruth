@@ -111,7 +111,7 @@ export default function AccountPanel() {
   if (deleted) return (
     <div className="mt-4">
       <p role="status" className="text-muted">Your account has been deleted.</p>
-      <Link href="/" className="mt-3 inline-flex min-h-11 items-center font-semibold text-pine underline">Back to RentTruth</Link>
+      <Link href="/" className="mt-3 inline-flex min-h-11 items-center font-semibold text-pine underline">Back to RentInside</Link>
     </div>
   );
 

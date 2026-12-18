@@ -1,4 +1,4 @@
-# RentTruth Security Audit
+# RentInside Security Audit
 
 Откройте **Security audit** в панели `/admin`. Раздел доступен только сотруднику с активной служебной TOTP-сессией и полномочием `security.audit.read`. В действующей матрице это полномочие выдано администратору.
 

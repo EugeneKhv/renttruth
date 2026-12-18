@@ -3,7 +3,7 @@ import { requireStaffSession } from "@/lib/server/staff-session";
 import AccountPage from "../../account-page";
 import CaseworkQueue from "./casework-queue";
 
-export const metadata = { title: "Review cases | RentTruth" };
+export const metadata = { title: "Review cases | RentInside" };
 
 export const dynamic = "force-dynamic";
 

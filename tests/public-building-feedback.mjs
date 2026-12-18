@@ -49,7 +49,7 @@ export async function checkPublicBuildingFeedback(t, admin, page, origin) {
       const response = await page.goto(origin + path);
       assert.equal(response.status(), 404);
       await page.getByRole("heading", { name: "Page not found" }).waitFor();
-      assert.equal(await page.getByRole("link", { name: "Back to RentTruth" }).getAttribute("href"), "/");
+      assert.equal(await page.getByRole("link", { name: "Back to RentInside" }).getAttribute("href"), "/");
       assert.equal(await page.getByRole("link", { name: "Find a building" }).getAttribute("href"), "/#building-address");
       assert.doesNotMatch(await response.text(), /Synthetic unpublished fixture/);
       await checkStage3Widths(page, name);

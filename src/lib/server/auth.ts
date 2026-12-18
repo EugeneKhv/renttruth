@@ -39,7 +39,7 @@ export function authOptions(pool: Pool, environment = authEnvironment()) {
   }
 
   return {
-    appName: "RentTruth",
+    appName: "RentInside",
     secret: environment.secret,
     baseURL: environment.origin,
     trustedOrigins: [environment.origin],
@@ -89,7 +89,7 @@ export function authOptions(pool: Pool, environment = authEnvironment()) {
     hooks: {
       before: createAuthMiddleware(async context => {
         if (context.path === "/verify-email") {
-          throw new APIError("NOT_FOUND", { message: "Use RentTruth email confirmation" });
+          throw new APIError("NOT_FOUND", { message: "Use RentInside email confirmation" });
         }
         if (mailRequestPaths.has(context.path)) {
           try {
@@ -112,7 +112,7 @@ export function authOptions(pool: Pool, environment = authEnvironment()) {
         }
       }),
     },
-    plugins: [twoFactor({ issuer: "RentTruth", twoFactorCookieMaxAge: 300 })],
+    plugins: [twoFactor({ issuer: "RentInside", twoFactorCookieMaxAge: 300 })],
   };
 }
 

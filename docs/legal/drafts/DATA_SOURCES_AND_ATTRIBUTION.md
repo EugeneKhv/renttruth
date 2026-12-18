@@ -1,10 +1,10 @@
-# RentTruth Data Sources & Attribution
+# RentInside Data Sources & Attribution
 
 > **DRAFT — NOT APPROVED FOR PUBLICATION.** For owner and counsel review. Not published. Only sources whose terms were read are described as such. "Not required by the terms we read" does not mean permitted for every use; items marked [VERIFY] must be confirmed before publication. Source-term notes: `docs/SOURCE_TERMS_TO_VERIFY.md`, `docs/legal/LEGAL_REVIEW_PACKAGE.md`.
 
 Effective date: [EFFECTIVE DATE]
 
-RentTruth combines public data from the sources below. We show the source with each block of information where possible. We have not changed the original agencies' data, but we summarize, filter, match and reorganize it, so what appears on RentTruth may differ from the original. RentTruth is not affiliated with, operated by, or endorsed by any of these agencies.
+RentInside combines public data from the sources below. We show the source with each block of information where possible. We have not changed the original agencies' data, but we summarize, filter, match and reorganize it, so what appears on RentInside may differ from the original. RentInside is not affiliated with, operated by, or endorsed by any of these agencies.
 
 ## City of New York (NYC Open Data, https://opendata.cityofnewyork.us)
 

@@ -1,14 +1,14 @@
-# RentTruth Terms of Service
+# RentInside Terms of Service
 
 > **DRAFT — NOT APPROVED FOR PUBLICATION.** For owner and counsel review. Not legal advice. Not published. Text in [BRACKETS] must be completed or decided before publication.
 
 Effective date: [EFFECTIVE DATE]
-Operator: [LEGAL ENTITY NAME], [ADDRESS] ("RentTruth", "we", "us").
+Operator: [LEGAL ENTITY NAME], [ADDRESS] ("RentInside", "we", "us").
 Contact: [SUPPORT EMAIL]. Legal notices: [LEGAL EMAIL].
 
-## 1. What RentTruth is
+## 1. What RentInside is
 
-RentTruth is a website that combines public city and state data about residential buildings in New York City with reviews written by verified residents. Reviews are the opinions and experiences of their authors. City and state data come from public sources described in our Data Sources & Attribution page, and may be incomplete, delayed or wrong. RentTruth is not a government service and is not endorsed by any government agency.
+RentInside is a website that combines public city and state data about residential buildings in New York City with reviews written by verified residents. Reviews are the opinions and experiences of their authors. City and state data come from public sources described in our Data Sources & Attribution page, and may be incomplete, delayed or wrong. RentInside is not a government service and is not endorsed by any government agency.
 
 By using the site you agree to these Terms, our Privacy Policy and our Disclaimer. If you do not agree, do not use the site.
 
@@ -46,7 +46,7 @@ Every review and every edit is checked by a moderator before it is published. We
 Reviews appear under the label "Verified Resident". We do not show your name, contact details, apartment number, documents, internal account identifier or exact posting time to other users or to landlords. We may disclose information when the law requires it, for example in response to a valid legal order. See the Privacy Policy. [COUNSEL: confirm wording about anonymity and legal process.]
 
 ### 4.5 Your content and licence
-You keep ownership of what you write. You give RentTruth a worldwide, non-exclusive, royalty-free licence to host, display, adapt for moderation and formatting, and distribute your review on the site and in connected features, for as long as it remains published, and as needed to keep records of moderation decisions. You confirm you have the right to give this licence.
+You keep ownership of what you write. You give RentInside a worldwide, non-exclusive, royalty-free licence to host, display, adapt for moderation and formatting, and distribute your review on the site and in connected features, for as long as it remains published, and as needed to keep records of moderation decisions. You confirm you have the right to give this licence.
 
 ### 4.6 Ratings
 A building's rating is calculated from approved reviews under rules we describe on the site. We may change the method, may exclude reviews we believe to be manipulated, and do not guarantee that a rating reflects every resident's experience.
@@ -69,7 +69,7 @@ Information about violations, complaints, permits, transit, schools, parks, floo
 
 ## 9. Intellectual property
 
-The site, its design, software and the way information is selected and arranged belong to RentTruth or its licensors, except for user content and third-party data. You may not copy or reuse them beyond personal, non-commercial use or as allowed by law. Third-party software is used under its own licences (see Data Sources & Attribution).
+The site, its design, software and the way information is selected and arranged belong to RentInside or its licensors, except for user content and third-party data. You may not copy or reuse them beyond personal, non-commercial use or as allowed by law. Third-party software is used under its own licences (see Data Sources & Attribution).
 
 ## 10. Copyright complaints
 
@@ -81,7 +81,7 @@ The site and its content are provided "as is" and "as available". Reviews are op
 
 ## 12. Limitation of liability
 
-To the fullest extent the law allows, RentTruth and its operators, employees and suppliers are not liable for indirect, incidental, special, consequential or punitive damages, or for loss of profits, data or goodwill, arising from your use of the site; and total liability for any claim is limited to [AMOUNT, e.g. USD 100]. Some jurisdictions do not allow certain limits, so parts of this section may not apply to you. [COUNSEL: review.]
+To the fullest extent the law allows, RentInside and its operators, employees and suppliers are not liable for indirect, incidental, special, consequential or punitive damages, or for loss of profits, data or goodwill, arising from your use of the site; and total liability for any claim is limited to [AMOUNT, e.g. USD 100]. Some jurisdictions do not allow certain limits, so parts of this section may not apply to you. [COUNSEL: review.]
 
 ## 13. Indemnity
 

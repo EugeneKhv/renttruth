@@ -7,7 +7,7 @@ import { buildingIntentHref, readBuildingIntent } from "@/lib/building-intent";
 import AccountPage from "../../account-page";
 import VerificationPanel from "../verification-panel";
 
-export const metadata = { title: "My verifications | RentTruth" };
+export const metadata = { title: "My verifications | RentInside" };
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";

@@ -14,7 +14,7 @@ import SystemHealth from "../system-health";
 export async function generateMetadata({ params }: PageProps<"/admin/[section]">) {
   const { section } = await params;
   const title = adminSections.find(item => item.slug === section)?.title ?? "Administration";
-  return { title: title + " | RentTruth" };
+  return { title: title + " | RentInside" };
 }
 
 export default async function AdminSection({ params, searchParams }: PageProps<"/admin/[section]">) {

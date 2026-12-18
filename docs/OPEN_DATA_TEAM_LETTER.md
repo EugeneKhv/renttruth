@@ -2,11 +2,11 @@
 
 Куда: форма https://www.nyc.gov/opendata/contact-us (адрес электронной почты на странице не найден). Отправляет владелец от своего имени; ответ сохранить и записать в `docs/SOURCE_TERMS_TO_VERIFY.md`, «Решения владельца».
 
-Subject: Question about commercial use and caching of NYC Open Data datasets (RentTruth)
+Subject: Question about commercial use and caching of NYC Open Data datasets (RentInside)
 
 Hello NYC Open Data team,
 
-I am building RentTruth, an independent website that helps New York City renters learn about apartment buildings. It shows information from official open datasets (for example HPD, DOB, 311, DOHMH, NYPD complaint data, PLUTO and the Facilities Database, all from data.cityofnewyork.us) next to reviews from verified residents. The site is commercial or may become so, and it reads the data through the public SODA API from a server.
+I am building RentInside, an independent website that helps New York City renters learn about apartment buildings. It shows information from official open datasets (for example HPD, DOB, 311, DOHMH, NYPD complaint data, PLUTO and the Facilities Database, all from data.cityofnewyork.us) next to reviews from verified residents. The site is commercial or may become so, and it reads the data through the public SODA API from a server.
 
 Your FAQ says "There are no restrictions on the use of Open Data." Before we launch, could you please confirm the following in writing?
 
@@ -23,5 +23,5 @@ Thank you very much for your help.
 
 Kind regards,
 [Name]
-RentTruth
+RentInside
 [Contact e-mail]

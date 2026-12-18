@@ -148,7 +148,7 @@ export function BuildingInfoPanel({ bin, slots, queue, onEnvelope }: { bin: stri
     <div className="mt-4">
       <h4 className="text-lg font-semibold">Rent regulation</h4>
       <p className="mt-1 text-sm text-muted">
-        RentTruth does not show whether this building or any apartment is rent stabilized. The City&apos;s lists of rent-stabilized buildings are published as
+        RentInside does not show whether this building or any apartment is rent stabilized. The City&apos;s lists of rent-stabilized buildings are published as
         documents, not as data this page can check, and a building&apos;s status never proves the status of one apartment. Ask the apartment&apos;s owner for its rent
         history, or the state agency that regulates rents (NYS Homes and Community Renewal).
       </p>

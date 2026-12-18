@@ -8,7 +8,7 @@ import AccountPanel from "./account-panel";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-export const metadata: Metadata = { title: "My Account | RentTruth", referrer: "no-referrer" };
+export const metadata: Metadata = { title: "My Account | RentInside", referrer: "no-referrer" };
 
 export default async function PrivateAccountPage() {
   const requestHeaders = await headers();
