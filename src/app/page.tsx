@@ -91,6 +91,22 @@ export default function Home() {
           </div>
         </div>
       </section>
+
+      <section id="mission" aria-labelledby="mission-heading" className="frame scroll-mt-6 pt-2 pb-10 sm:pt-4 sm:pb-14">
+        <article className="mx-auto max-w-[42rem] text-[1.0625rem] leading-[1.75] text-ink sm:text-lg sm:leading-[1.8]">
+          <h2 id="mission-heading" className="display text-[clamp(1.85rem,3.4vw,2.65rem)] leading-tight tracking-[-0.045em]">Know Before You Move In</h2>
+          <p className="mt-5 font-medium text-pine">Our mission is to make the rental housing market more transparent by giving renters access to real information about living conditions and helping them make informed decisions about their future homes.</p>
+          <p className="mt-5 text-muted">When searching for an apartment, we see beautiful photos, freshly painted walls, and attractive descriptions. But behind them may be problems that are difficult to discover during a short viewing: poor sound insulation, excessive noise, heating issues, pests, unreliable elevators, or unresponsive property management.</p>
+          <p className="mt-5 text-muted">Too often, renters discover these problems only after signing a lease.</p>
+          <p className="mt-5 font-bold text-pine">RentInside was created to change that.</p>
+          <p className="mt-5 text-muted">Our platform allows current and former residents to share their experiences and evaluate buildings based on living conditions, maintenance, comfort, safety, and property management.</p>
+          <p className="mt-5 text-muted">We believe transparency benefits both renters and responsible property owners. A strong reputation should be an advantage for those who genuinely care about their buildings and the well-being of their residents.</p>
+          <p className="mt-5 text-muted">Our goal is not to create conflict between tenants and landlords, but to help build a more accountable, fair, and transparent rental housing market.</p>
+          <p className="mt-5 text-muted">We are starting in New York City, where millions of people call rental housing their home.</p>
+          <p className="mt-5 text-muted">Share your experience. Your review could help someone avoid a costly mistake and find a place they can truly call home.</p>
+          <p className="mt-6 border-t border-line pt-5 font-bold text-pine">RentInside — Know before you move in.</p>
+        </article>
+      </section>
     </main>
   );
 }

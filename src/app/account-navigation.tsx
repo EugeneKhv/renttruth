@@ -99,6 +99,7 @@ export function SiteFooter() {
       <nav aria-label="About RentInside" className="flex flex-wrap gap-x-5">
         <Link href="/#how-it-works" className={navLink}>How it works</Link>
         <Link href="/#categories" className={navLink}>What renters review</Link>
+        <Link href="/#mission" className={navLink}>Our mission</Link>
       </nav>
       <a href="#page-top" className={navLink}>Back to top</a>
     </div>
