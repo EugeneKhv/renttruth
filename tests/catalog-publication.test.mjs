@@ -10,7 +10,7 @@ import { executeCatalogAddressAutocomplete } from "../src/lib/server/catalog-add
 import { executeCatalogBuildingSearch } from "../src/lib/server/catalog-search-core.ts";
 import { executeCatalogBuildingProfile } from "../src/lib/server/catalog-profile-core.ts";
 import {
-  applyPlan, createPlan, legacyEligibility, publicationCandidatesSql,
+  applyPlan, createPlan, isSupportedPostgresVersion, legacyEligibility, publicationCandidatesSql,
 } from "../scripts/catalog-publication/publication.mts";
 import { importLockSql } from "../scripts/building-import/watermarks.mts";
 
@@ -128,6 +128,13 @@ async function assertCatalogLookup(db, visible) {
     assert.equal(profile, null);
   }
 }
+
+test("publication CLI accepts stable PostgreSQL 18.6+ and rejects older, pre-release and 19 servers", () => {
+  for (const accepted of [180006, 180007, 180015, "180007"]) assert.equal(isSupportedPostgresVersion(accepted), true, String(accepted));
+  for (const rejected of [180000, 180005, 170012, 190000, 190001, 200000, "18.7", "18007", "", null, undefined, 180007.5, Number.NaN]) {
+    assert.equal(isSupportedPostgresVersion(rejected), false, String(rejected));
+  }
+});
 
 test("publication plan is dry-run, deterministic, and rejects stale related-row changes", async t => {
   const db = await setup();
@@ -545,7 +552,7 @@ test("PostgreSQL 18.6 publication enforces operator permissions and recovers con
   const admin = new pg.Client({ connectionString: url.href });
   await admin.connect();
   t.after(() => admin.end());
-  assert.equal((await admin.query("SHOW server_version")).rows[0].server_version, "18.6");
+  assert.ok(isSupportedPostgresVersion((await admin.query("SHOW server_version_num")).rows[0].server_version_num));
   const cluster = resolve((await admin.query("SHOW data_directory")).rows[0].data_directory);
   const fromTemp = relative(resolve(tmpdir()), cluster);
   assert.match(fromTemp.split(sep)[0], /^renttruth-publication-integration-/);

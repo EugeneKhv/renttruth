@@ -90,6 +90,10 @@ create policy publication_event_buildings_writer_insert
     on catalog_import.publication_event_buildings for insert
     to renttruth_catalog_publication_writer with check (true);
 
+-- ALTER FUNCTION ... OWNER TO requires the new owner to hold CREATE on the schema, and the schema
+-- grant must therefore precede the first ownership change. It is revoked again near the end of this file.
+grant create on schema catalog_import to renttruth_catalog_publication_writer;
+
 create function catalog_import.bump_publication_source_version()
 returns trigger
 language plpgsql
@@ -134,8 +138,6 @@ create trigger publication_source_version_watermarks
 
 grant update on table catalog_import.publication_catalog_state
     to renttruth_catalog_publication_writer;
-
-grant create on schema catalog_import to renttruth_catalog_publication_writer;
 
 create function catalog_import.create_publication_plan(
     p_action text,

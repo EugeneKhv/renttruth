@@ -784,7 +784,8 @@ test("PostgreSQL 18.6 integration search and profile use only a local disposable
     await pool.end();
   });
 
-  assert.equal((await client.query("SHOW server_version")).rows[0].server_version, "18.6");
+  const serverVersion = Number((await client.query("SHOW server_version_num")).rows[0].server_version_num);
+  assert.ok(serverVersion >= 180006 && serverVersion < 190000, "Requires stable PostgreSQL 18.6 or later 18.x");
   const dataDirectory = resolve((await client.query("SHOW data_directory")).rows[0].data_directory);
   const relativeDataDirectory = relative(resolve(tmpdir()), dataDirectory);
   assert.ok(relativeDataDirectory && relativeDataDirectory !== ".." &&

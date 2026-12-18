@@ -68,6 +68,16 @@
 - Публичная выдача содержит одобренные тексты, факты о здании и допустимые агрегаты. Внутренние идентификаторы авторов, материалы проверки и служебные решения хранятся в закрытой области. Выдача использует отдельную ограниченную проекцию через серверные роли PostgreSQL.
 - Доказательства проживания хранятся в закрытом файловом адаптере. Миграция `rt_evidence` хранит метаданные, журнал выдачи и очередь удаления. Сервер проверяет назначение при каждой выдаче. Правила карантина, хранения и исключения файлов из резервных копий описаны отдельно. [Хранилище доказательств](EVIDENCE_STORAGE.md)
 
+## Подключения приложения и служебных процессов
+
+[.env.example](../.env.example) перечисляет все 16 переменных подключения к PostgreSQL. Каждая задаёт отдельный SCRAM-логин с членством в одной роли и существует для одной задачи.
+
+**Веб-приложение (10 переменных, окружение процесса Next.js):** `DATABASE_URL` (`renttruth_catalog_reader`), `RENTTRUTH_AUTH_DATABASE_URL` (`renttruth_auth_runtime`), `RENTTRUTH_STAFF_CONSOLE_DATABASE_URL` (`renttruth_staff_console`), `RENTTRUTH_REVIEW_DATABASE_URL` (`renttruth_review_runtime`), `RENTTRUTH_REVIEW_MODERATION_DATABASE_URL` (`renttruth_review_moderator`), `RENTTRUTH_RESIDENCY_APPLICATION_DATABASE_URL` (`renttruth_residency_applicant`), `RENTTRUTH_RESIDENCY_REVIEW_DATABASE_URL` (`renttruth_residency_verifier`), `RENTTRUTH_RATING_DATABASE_URL` (`renttruth_rating_reader`), `RENTTRUTH_EVIDENCE_DATABASE_URL` (`renttruth_evidence_runtime`) и `RENTTRUTH_CITY_CACHE_DATABASE_URL` (`renttruth_city_cache`, необязательная: без неё остаётся кэш в памяти).
+
+**Операторские и плановые процессы (6 переменных, только в отдельной оболочке, юните или таймере):** `RENTTRUTH_ACCESS_OPERATOR_DATABASE_URL` (`renttruth_access_operator`), `RENTTRUTH_PUBLICATION_DATABASE_URL` (`renttruth_catalog_publisher`), `RENTTRUTH_EVIDENCE_MAINTENANCE_DATABASE_URL` (`renttruth_evidence_maintenance`), `RENTTRUTH_MONITOR_PROBE_DATABASE_URL` (`renttruth_monitor_probe`), `RENTTRUTH_SESSION_JANITOR_DATABASE_URL` (`renttruth_session_janitor`) и `RENTTRUTH_BACKUP_REPORTER_DATABASE_URL` (`renttruth_backup_reporter`). Эти URL не помещать в окружение веб-приложения. Импортёр зданий использует собственные `BUILDING_IMPORT_PG_*` и только локальный сервер.
+
+В production адрес вне loopback требует `?sslmode=verify-full`, других параметров URL нет ([проверка транспорта](../src/lib/server/postgres-tls.ts)). Логины не должны быть суперпользователями, владельцами объектов или иметь `BYPASSRLS`. Реальные значения хранятся только в секретах сервера, а в Git попадают лишь заглушки.
+
 ## Открытые вопросы
 
 Сопоставление городских идентификаторов с адресами и физическими зданиями, типы ключей, индексы поиска, использование PostGIS, схема хранения редакций, расчёт рейтинга по запросу или материализация, а также сроки хранения и удаления приватных данных.

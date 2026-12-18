@@ -11,6 +11,16 @@ import { importLockSql } from "../building-import/watermarks.mts";
 export const RULES_VERSION = 2;
 export const DEFAULT_BATCH_SIZE = 500;
 export const MAX_BATCH_SIZE = 5000;
+export const MIN_POSTGRES_VERSION_NUM = 180006;
+export const MAX_POSTGRES_VERSION_NUM_EXCLUSIVE = 190000;
+
+// `server_version_num` is major * 10000 + minor for PostgreSQL 10 and later. A beta or release candidate of
+// 18 reports 180000, so the lower bound also excludes pre-release servers.
+export function isSupportedPostgresVersion(value: unknown): boolean {
+  const versionNum = typeof value === "string" && /^[0-9]{6}$/.test(value) ? Number(value) : value;
+  return typeof versionNum === "number" && Number.isInteger(versionNum) &&
+    versionNum >= MIN_POSTGRES_VERSION_NUM && versionNum < MAX_POSTGRES_VERSION_NUM_EXCLUSIVE;
+}
 const CANDIDATE_PAGE_SIZE = 500;
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -694,8 +704,10 @@ export async function runCli() {
   const client = new pg.Client({ connectionString, ssl: false, connectionTimeoutMillis: 5000 });
   try {
     await client.connect();
-    const { rows: [server] } = await client.query("SHOW server_version");
-    if (server.server_version !== "18.6") throw new Error("Publication CLI requires PostgreSQL 18.6");
+    const { rows: [server] } = await client.query("SHOW server_version_num");
+    if (!isSupportedPostgresVersion(server.server_version_num)) {
+      throw new Error("Publication CLI requires stable PostgreSQL 18.6 or a later 18.x release");
+    }
     await client.query("SET ROLE renttruth_catalog_publisher");
     const { rows: [identity] } = await client.query(
       "SELECT current_database() AS database, session_user AS actor",

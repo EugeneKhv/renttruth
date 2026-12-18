@@ -151,12 +151,12 @@ test("auth mail is test-only and the production configuration requires HTTPS", t
 
 async function validateDisposableDatabase(admin) {
   const { rows: [settings] } = await admin.query(`
-    SELECT current_setting('server_version') AS version,
+    SELECT current_setting('server_version_num')::int AS version,
       current_setting('listen_addresses') AS address,
       current_setting('password_encryption') AS encryption,
       current_setting('data_directory') AS directory
   `);
-  assert.equal(settings.version, "18.6");
+  assert.ok(settings.version >= 180006 && settings.version < 190000, "Requires stable PostgreSQL 18.6 or later 18.x");
   assert.equal(settings.address, "127.0.0.1");
   assert.equal(settings.encryption, "scram-sha-256");
   const cluster = await realpath(settings.directory);
